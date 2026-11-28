@@ -643,7 +643,8 @@ jobs:
           mlgo: ${{ inputs.mlgo }}
           build_timestamp: ${{ inputs.build_timestamp }}
           cache_stagger: false
-          github_token: ${{ secrets.GITHUB_TOKEN }}
+          # 写入外部缓存仓库需要 PAT；未配置时只读不写
+          github_token: ${{ secrets.CACHE_REPO_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: 📊 Build statistics
         id: build-stat
