@@ -1321,6 +1321,56 @@ runs:
           bash "$GITHUB_WORKSPACE/scripts/sukisu_uapi_sync/sync.sh" "$KSU_FOLDER"
         fi
 
+        # SukiSU 的 compat.mk 以 security.h 是否含 "struct selinux_state " 推断
+        # avc_has_perm() 是否带 selinux_state 参数。6.6 的 security.h 仍有该结构体，
+        # 但 avc_has_perm() 已是 5 参数签名，探测误判后 perm.c 多传一个参数而编译
+        # 失败。改为要求 avc.h 中 avc_has_perm() 的声明本身含 selinux_state。
+        # 探测命令不能含不配对的括号，否则 make 解析 ifeq (...) 会报
+        # "invalid syntax in conditional"，所以用正则 . 来匹配函数名的左括号。
+        COMPAT_MK="$KSU_FOLDER/kernel/kbuild-config/compat.mk"
+        if [ -f "$COMPAT_MK" ] \
+           && grep -q 'struct selinux_state ' "$COMMON_KERNEL_FOLDER/security/selinux/include/security.h" \
+           && ! grep -A3 'int avc_has_perm(' "$COMMON_KERNEL_FOLDER/security/selinux/include/avc.h" | grep -q 'selinux_state'; then
+          if grep -q 'grep -A3 "int avc_has_perm."' "$COMPAT_MK"; then
+            echo "compat.mk: avc_has_perm signature probe already patched"
+          else
+            python3 - "$COMPAT_MK" <<'PYEOF'
+        import sys
+
+        path = sys.argv[1]
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+
+        old = 'ifeq ($(shell grep -q "struct selinux_state " $(srctree)/security/selinux/include/security.h; echo $$?),0)\nCFLAGS_core/init.o += -DKSU_COMPAT_HAS_SELINUX_STATE\nendif'
+        new = ('# avc_has_perm() dropped the selinux_state argument in 6.4 while the struct\n'
+               '# itself survives, so probe the declaration rather than the struct.\n'
+               'ifeq ($(shell grep -A3 "int avc_has_perm." $(srctree)/security/selinux/include/avc.h 2>/dev/null | grep -c "selinux_state"),0)\n'
+               'else\n'
+               'CFLAGS_core/init.o += -DKSU_COMPAT_HAS_SELINUX_STATE\n'
+               'endif')
+        if text.count(old) != 1:
+            raise SystemExit("compat.mk: KSU_COMPAT_HAS_SELINUX_STATE probe pattern not found")
+        text = text.replace(old, new, 1)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        PYEOF
+            echo "$COMPAT_MK: KSU_COMPAT_HAS_SELINUX_STATE now probes the avc_has_perm declaration"
+          fi
+        fi
+
+        # SukiSU 的 cflags.mk 在非 debug 模式下给 init.o 加 -g0 剥离 DWARF。旧内核的
+        # genksyms 走 $(CPP) 预处理不读 DWARF，无影响；但 6.12 启用
+        # CONFIG_GENDWARFKSYMS=y 后，gendwarfksyms 必须从 .o 读 DWARF 才能算导出符号
+        # 的版本 CRC，-g0 导致 "dwarf_get_units failed: no debugging information"。
+        # 仅在内核启用 GENDWARFKSYMS 时把 -g0 换回 -g，其余 strip 优化保持不变。
+        CFLAGS_MK="$KSU_FOLDER/kernel/kbuild-config/cflags.mk"
+        if [ -f "$CFLAGS_MK" ] \
+           && grep -q '^CONFIG_GENDWARFKSYMS=y' "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+           && grep -q -- '-g0 -fno-unwind-tables' "$CFLAGS_MK"; then
+          sed -i 's/CFLAGS_core\/init.o += -g0 -fno-unwind-tables/CFLAGS_core\/init.o += -g -fno-unwind-tables/' "$CFLAGS_MK"
+          echo "$CFLAGS_MK: init.o keeps DWARF (-g) for gendwarfksyms"
+        fi
+
         cd KernelSU/kernel
 
         # SukiSU-Nova Kbuild 自动计算版本 (30000 + REPO_BRANCH 指向分支的提交数 + 996)
