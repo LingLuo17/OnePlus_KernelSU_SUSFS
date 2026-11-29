@@ -72,7 +72,7 @@ on:
         description: '启用 ML 编译器优化（regalloc advisor；工具链不支持时自动跳过）'
         required: false
         type: boolean
-        default: true
+        default: false
       clean_build:
         description: 'Clean build（不使用 ccache 缓存）'
         type: boolean
@@ -83,10 +83,10 @@ on:
         type: boolean
         default: false
       mirror_toolchains:
-        description: '构建前同步工具链（自动检查并补齐缺失缓存，已有缓存时秒级跳过）'
+        description: '构建前同步工具链（自动检查并补齐缺失缓存，已有缓存时自动跳过）'
         required: false
         type: boolean
-        default: true
+        default: false
       build_timestamp:
         description: '自定义构建时间（留空=自动获取当前北京时间）（示例 Mon Jul 20 18:34:35 UTC 2026）'
         type: string

@@ -233,12 +233,21 @@ on:
         description: '启用 ML 编译器优化（regalloc advisor；工具链不支持时自动跳过）'
         required: false
         type: boolean
-        default: true
-      mirror_toolchains:
-        description: '构建前同步工具链（自动检查并补齐缺失缓存，已有缓存时秒级跳过）'
+        default: false
+      clean_build:
+        description: 'Clean build（不使用 ccache 缓存）'
+        type: boolean
+        default: false
+      debug:
+        description: '启用调试模式：导出调试相关产物并显示部分调试日志'
         required: false
         type: boolean
-        default: true
+        default: false
+      mirror_toolchains:
+        description: '构建前同步工具链（自动检查并补齐缺失缓存，已有缓存时自动跳过）'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   set-matrix:
@@ -641,6 +650,8 @@ jobs:
           custom_version: ${{ inputs.custom_version }}
           optimize_level: ${{ inputs.optimize_level }}
           mlgo: ${{ inputs.mlgo }}
+          clean: ${{ inputs.clean_build }}
+          debug: ${{ inputs.debug }}
           build_timestamp: ${{ inputs.build_timestamp }}
           cache_stagger: false
           github_token: ${{ secrets.GITHUB_TOKEN }}
