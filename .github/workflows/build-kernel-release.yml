@@ -83,7 +83,7 @@ on:
         type: boolean
         default: false
       mirror_toolchains:
-        description: '构建前同步工具链（自动检查并补齐缺失缓存，已有缓存时秒级跳过）'
+        description: '构建前同步工具链（自动检查并补齐缺失缓存，已有缓存时自动跳过）'
         required: false
         type: boolean
         default: true
