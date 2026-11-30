@@ -1157,15 +1157,6 @@ jobs:
             esac
           fi
 
-          # KernelSU branch row matches the release format: release/<tag> on
-          # the Release channel, otherwise the branch that produced the manager.
-          CHANNEL_TAG="${{ needs.get-manager.outputs.channelTag }}"
-          if [ -n "$CHANNEL_TAG" ]; then
-            ksu_branch_row="release/$CHANNEL_TAG"
-          else
-            ksu_branch_row="$KSU_BRANCH"
-          fi
-
           # Build scope display: android12-5.10 -> Android 12 / 5.10
           build_scope=""
           for key in "${active_gki_keys[@]}"; do
@@ -1226,7 +1217,6 @@ jobs:
           |:---|:---|
           | KernelSU 变体 | $ksu_type |
           | KernelSU 版本 | $ksu_ver_global |
-          | KernelSU 分支 | $ksu_branch_row |
           | SUSFS | $SUSFS_BASE_VERSION |
           | Hook 类型 | SUSFS Inline Hooks |
           | LTO | thin |
