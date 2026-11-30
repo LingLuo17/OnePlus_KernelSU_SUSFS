@@ -201,7 +201,11 @@ runs:
                 url = f"{base_url}/{name}/+archive/{rev}.tar.gz"
                 strip = ""
             elif "git.codelinaro.org" in base_url:
-                url = f"{base_url}/{name}/-/archive/{rev}.tar.gz"
+                if name == "kernel_platform/prebuilts/build-tools":
+                    # GitLab rejects /<sha>.tar.gz without an archive name for this project.
+                    url = f"{base_url}/{name}/-/archive/{rev}/build-tools-{rev}.tar.gz"
+                else:
+                    url = f"{base_url}/{name}/-/archive/{rev}.tar.gz"
                 strip = "--strip-components=1"
             else:
                 continue
