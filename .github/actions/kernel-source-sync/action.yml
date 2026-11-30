@@ -93,6 +93,13 @@ runs:
                     if label:
                         base_filename = f"{label}-{rev}.tar.gz"
                         BASE_URL = f"https://github.com/{TARGET_REPO}/releases/download/toolchain-cache"
+
+                        if name == "kernel_platform/prebuilts/build-tools":
+                            # Use the mirrored archive; this GitLab endpoint rejects aria2 requests.
+                            archive_path = os.path.join(shm_workspace, base_filename)
+                            subprocess.run(f"curl -fLsS --retry 5 --retry-all-errors --connect-timeout 30 --max-time 600 -o {archive_path} {BASE_URL}/{base_filename}", shell=True, check=True)
+                            found_in_cache = True
+                    if label and not found_in_cache:
                         
                         check_single = f"curl -IsL {curl_headers} --retry 10 --connect-timeout 30 -o /dev/null -w '%{{http_code}}' {BASE_URL}/{base_filename}"
                         if subprocess.check_output(check_single, shell=True).decode().strip() == "200":
@@ -202,6 +209,9 @@ runs:
                 strip = ""
             elif "git.codelinaro.org" in base_url:
                 url = f"{base_url}/{name}/-/archive/{rev}.tar.gz"
+                if name == "kernel_platform/prebuilts/build-tools":
+                    # The GitLab direct archive is rejected; use the mirrored cache.
+                    url = f"https://github.com/{TARGET_REPO}/releases/download/toolchain-cache/build-tools-{rev}.tar.gz"
                 strip = "--strip-components=1"
             else:
                 continue
