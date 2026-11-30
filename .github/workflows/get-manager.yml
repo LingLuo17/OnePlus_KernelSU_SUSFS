@@ -178,36 +178,29 @@ jobs:
           } >> "$GITHUB_ENV"
 
           if [ "${{ inputs.ksu_variant }}" == "SukiSU-Nova" ]; then
-            # SukiSU-Nova 管理器仓库已迁至 cnb.cool/sukisu-nova/Release。
-            # 新仓库不再使用 Release，APK 直接提交在 manager-ci 分支，
-            # 由 manifest.json 描述（assets[].browser_download_url）。
-            # 该分支只有预发布版，没有独立正式版：正式通道取不到正式版时
-            # 回退到 manager-ci 测试版（保留原有回退告警）；
-            # 最新通道直接取滚动 manager-ci。
-            CNB_WEB="https://cnb.cool/sukisu-nova/Release/-/git/raw/manager-ci/manifest.json"
+            # SukiSU-Nova 管理器现由 Codeberg 的滚动 manager-ci Release 发布。
+            # 该标签只有预发布版：正式通道没有正式版时回退到它，最新通道直接取用。
+            CODEBERG_API="https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases/tags/manager-ci"
             REPO_URL="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git"
             if [ "$CHANNEL_KIND" = "latest" ]; then
-              CNB_PICK_CI=1
-              echo "最新通道：SukiSU-Nova 取 CNB 滚动 manager-ci（manifest）"
+              CODEBERG_PICK_CI=1
+              echo "最新通道：SukiSU-Nova 取 Codeberg 滚动 manager-ci"
             else
-              CNB_PICK_CI=0
-              echo "正式通道：SukiSU-Nova 取 CNB 最新正式 Release（is_prerelease=false）"
+              CODEBERG_PICK_CI=0
+              echo "正式通道：SukiSU-Nova 取 Codeberg 最新正式 Release"
             fi
-            # 读取 manager-ci 的 manifest；正式通道取不到正式版时回退。
-            # here-doc 的 Python 顶层代码与 run 块保持同级，确保 YAML 解析后缩进合法。
-            CNB_PICK=$(python3 - "$CNB_PICK_CI" "$CNB_WEB" <<'PY'
+            PY=python3
+            "$PY" -c '' >/dev/null 2>&1 || PY=python
+            CODEBERG_PICK=$("$PY" - "$CODEBERG_PICK_CI" "$CODEBERG_API" <<'PY'
           import json, sys, time
           from urllib.request import Request, urlopen
 
           want_ci = sys.argv[1] == "1"
-          manifest_url = sys.argv[2]
-          chosen = None
-          fallback = None
-          fallback_used = 0
+          release_url = sys.argv[2]
           payload = None
           for attempt in range(3):
             try:
-              request = Request(manifest_url, headers={
+              request = Request(release_url, headers={
                 "Accept": "application/json",
                 "User-Agent": "OnePlus-KernelSU-SUSFS-Manager-Check",
               })
@@ -217,38 +210,23 @@ jobs:
             except Exception as exc:
               if attempt == 2:
                 raise
-              print(f"获取 CNB manifest 失败，重试 ({attempt + 1}/3): {exc}", file=sys.stderr)
+              print(f"获取 Codeberg Release 失败，重试 ({attempt + 1}/3): {exc}", file=sys.stderr)
               time.sleep(5)
-          if payload is None:
-            sys.exit(1)
           apks = [a for a in payload.get("assets", []) if a.get("name", "").endswith(".apk")]
-          if want_ci:
-            chosen = payload if apks else None
-          else:
-            if not payload.get("is_draft") and not payload.get("prerelease"):
-              chosen = payload if apks else None
-            else:
-              fallback = payload if apks else None
-          if chosen is None and fallback is not None:
-            chosen = fallback
-            fallback_used = 1
-          if chosen is None:
+          if not apks or (not want_ci and payload.get("draft")):
             sys.exit(1)
-          apks = [a for a in chosen.get("assets", []) if a.get("name", "").endswith(".apk")]
-          apks.sort(key=lambda a: (
-            0 if "arm64" in a.get("name", "") else
-            1 if "universal" in a.get("name", "") else 2))
+          apks.sort(key=lambda a: 0 if "arm64" in a.get("name", "") else 1)
           apk = apks[0]
-          tag = chosen.get("tag_name", "")
-          print(tag, apk.get("name", ""), apk.get("browser_download_url", ""), fallback_used, sep="\t")
+          fallback_used = 0 if want_ci else int(bool(payload.get("prerelease")))
+          print(payload.get("tag_name", ""), apk.get("name", ""), apk.get("browser_download_url", ""), fallback_used, sep="\t")
           PY
             ) || true
-            if [ -z "$CNB_PICK" ]; then
-              echo "::error::CNB Release 负载中没有可用的 SukiSU-Nova 管理器（通道 $CHANNEL_KIND）"
+            if [ -z "$CODEBERG_PICK" ]; then
+              echo "::error::Codeberg Release 中没有可用的 SukiSU-Nova 管理器（通道 $CHANNEL_KIND）"
               exit 1
             fi
-            PICK="$CNB_PICK"
-            echo "Release 候选：$(printf '%s' "$PICK" | cut -f1)（CNB），管理器 $(printf '%s' "$PICK" | cut -f2)"
+            PICK="$CODEBERG_PICK"
+            echo "Release 候选：$(printf '%s' "$PICK" | cut -f1)（Codeberg），管理器 $(printf '%s' "$PICK" | cut -f2)"
           else
             if [ "$CHANNEL_KIND" != "release" ]; then
               echo "最新通道：BakaSU 锁定默认分支 HEAD；FinaSU 取 build-manager.yml 最新构建"
@@ -305,7 +283,7 @@ jobs:
           #   2) 只保留带 APK 资产的 Release（排除 debug / spoofed 包）
           #   3) 正式通道只接受正式版（prerelease=false）：rc / beta 等预发布属于"最新"范畴
           #   4) ABI 偏好：BakaSU 取 arm64-v8a，其余优先 universal
-          # （SukiSU-Nova 已在上面从 CNB 解析出 PICK 三件套，跳过本段）
+          # （SukiSU-Nova 已在上面从 Codeberg 解析出 PICK 三件套，跳过本段）
           if [ "${{ inputs.ksu_variant }}" != "SukiSU-Nova" ] && [ -n "$REL_JSON" ]; then
             PICK=$(printf '%s' "$REL_JSON" | jq -r --arg pref "$PREF" \
               --argjson allow_rolling "$ALLOW_ROLLING" --argjson allow_pre "$ALLOW_PRE" '
