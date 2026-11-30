@@ -1623,6 +1623,37 @@ runs:
           echo "🔧 compat: FinaSU KSU_KERNEL_DIR wildcard-guarded against 6.12 relative \$(src)"
         fi
 
+        # FinaSU 内置实现尚未接入 SUSFS 2.4.0 新增的 sus_path UID 过滤。
+        # 按其官方 driver patch 补齐 supercall 和包变更时的 UID 表刷新；只改
+        # 检出副本，版本计算仍基于原始上游提交。
+        if [ -f KernelSU/kernel/extension/susfs.c ] && \
+           [ -f KernelSU/kernel/manager/pkg_observer.c ]; then
+          PY=python3
+          "$PY" -c '' >/dev/null 2>&1 || PY=python
+          "$PY" <<'PY'
+        from pathlib import Path
+        p = Path("KernelSU/kernel/extension/susfs.c")
+        s = p.read_text(encoding="utf-8")
+        old = "    case CMD_SUSFS_ADD_SUS_PATH_LOOP:\n        susfs_add_sus_path_loop(arg);\n        return 0;\n"
+        new = old + "    case CMD_SUSFS_SET_SUS_PATH_UID_FILTER:\n        susfs_set_sus_path_uid_filter(arg);\n        return 0;\n"
+        if s.count(old) != 1:
+            raise SystemExit("FinaSU sus_path supercall anchor changed")
+        p.write_text(s.replace(old, new, 1), encoding="utf-8")
+
+        p = Path("KernelSU/kernel/manager/pkg_observer.c")
+        s = p.read_text(encoding="utf-8")
+        old = "    susfs_parse_priority_app_strings();\n#endif\n"
+        new = old + "#ifdef CONFIG_KSU_SUSFS_SUS_PATH\n    susfs_parse_sus_path_app_strings();\n#endif\n"
+        if s.count(old) != 1:
+            raise SystemExit("FinaSU package observer filter anchor changed")
+        p.write_text(s.replace(old, new, 1), encoding="utf-8")
+        PY
+          grep -q 'case CMD_SUSFS_SET_SUS_PATH_UID_FILTER:' KernelSU/kernel/extension/susfs.c \
+            && grep -q 'susfs_parse_sus_path_app_strings();' KernelSU/kernel/manager/pkg_observer.c \
+            || { echo "::error::FinaSU path UID filter integration failed"; exit 1; }
+          echo "compat: connected the SUSFS path UID filter to FinaSU"
+        fi
+
         # 内核完整版本号（KSU_VERSION_FULL，形如 v<tag>-<sha>@<branch>）分支段校准：
         # 工作流以 --detach 检出（master / 管理器对齐提交），rev-parse --abbrev-ref
         # 返回 "HEAD"，管理器「内核完整版本」显示 v1.0.x-xxxx@HEAD。

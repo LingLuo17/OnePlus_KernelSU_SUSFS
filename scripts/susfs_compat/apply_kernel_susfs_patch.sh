@@ -23,7 +23,9 @@ COMMON_DIR="${1:?用法: apply_kernel_susfs_patch.sh <kernel_common_dir> <patch_
 PATCH_FILE="${2:?用法: apply_kernel_susfs_patch.sh <kernel_common_dir> <patch_file>}"
 
 PY="${PYTHON:-python3}"
-command -v "$PY" >/dev/null 2>&1 || PY=python
+if ! "$PY" -c '' >/dev/null 2>&1; then
+  PY=python
+fi
 
 fail() { echo "::error::$1"; exit 1; }
 info() { echo "  $*"; }
