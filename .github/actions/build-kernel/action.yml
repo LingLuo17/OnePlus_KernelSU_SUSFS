@@ -179,6 +179,7 @@ runs:
         bbr3="$OP_BBR3"
         ttl="$OP_TTL"
         ip_set="$OP_IP_SET"
+        network_enhancement="${OP_NETWORK_ENHANCEMENT:-}"
         rust_build="$OP_RUST_BUILD"
         lto="$OP_LTO"
         unicode="$OP_UNICODE"
@@ -295,6 +296,10 @@ runs:
           errors+=("Input 'ip_set' cannot be empty")
         elif [[ "$ip_set" != "true" && "$ip_set" != "false" ]]; then
           errors+=("Input 'ip_set' contains invalid characters. Allowed: 'true' or 'false'. Got: '$ip_set'")
+        fi
+
+        if [[ -n "$network_enhancement" && "$network_enhancement" != "true" && "$network_enhancement" != "false" ]]; then
+          errors+=("Input 'network_enhancement' contains invalid characters. Allowed: 'true' or 'false'. Got: '$network_enhancement'")
         fi
         
         if [[ -z "$rust_build" ]]; then
@@ -2131,7 +2136,7 @@ runs:
         fi
         patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/minimise_wakeup_time.patch"
         patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/int_sqrt.patch"
-        if [ "$OP_BBR" = "false" ] && [ "$OP_BBR3" = "false" ]; then
+        if [ "${OP_NETWORK_ENHANCEMENT:-true}" = "true" ] && [ "$OP_BBR" = "false" ] && [ "$OP_BBR3" = "false" ]; then
           patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/force_tcp_nodelay.patch"
         fi
         patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/reduce_gc_thread_sleep_time.patch"
@@ -2287,6 +2292,7 @@ runs:
         echo "::endgroup::"
 
     - name: Enable Important Net Schedulers (qdisc)
+      if: ${{ env.OP_NETWORK_ENHANCEMENT != 'false' && (env.OP_NETWORK_ENHANCEMENT == 'true' || env.OP_BBR == 'true' || env.OP_BBR3 == 'true' || env.OP_TTL == 'true' || env.OP_IP_SET == 'true') }}
       shell: bash
       run: |
         set -euo pipefail
@@ -2666,7 +2672,7 @@ runs:
           OPTIONS+=("CONFIG_IP6_NF_NAT")
         fi
         
-        CONFIG_STRING="${OPTIONS[*]}"
+        CONFIG_STRING="${OPTIONS[*]:-}"
         echo "CONFIG_FAKE_DISABLE=${CONFIG_STRING}" >> $GITHUB_ENV
     
     - name: Disable Vendor / Kernel Modules
@@ -3006,11 +3012,11 @@ runs:
           BUILD_ATTEMPTS=$ATTEMPT
           echo "========== 编译尝试 $ATTEMPT/$MAX_ATTEMPTS =========="
           if [ "${{ inputs.debug }}" == "true" ]; then
-            if make V=1 LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" -j"$(nproc --all)" O="$OUT" KCFLAGS="$KCFLAGS" KCPPFLAGS="$KCPPFLAGS" CONFIG_FAKE_DISABLE="$CONFIG_FAKE_DISABLE" Image modules 2>&1 | tee build.log "$BUILD_LOG_DIR/compile-attempt-$ATTEMPT.log"; then
+            if make V=1 LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" -j"$(nproc --all)" O="$OUT" KCFLAGS="$KCFLAGS" KCPPFLAGS="$KCPPFLAGS" CONFIG_FAKE_DISABLE="${CONFIG_FAKE_DISABLE:-}" Image modules 2>&1 | tee build.log "$BUILD_LOG_DIR/compile-attempt-$ATTEMPT.log"; then
               BUILD_EXIT_CODE=0
             fi
           else
-            if make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" -j"$(nproc --all)" O="$OUT" KCFLAGS="$KCFLAGS" KCPPFLAGS="$KCPPFLAGS" CONFIG_FAKE_DISABLE="$CONFIG_FAKE_DISABLE" Image 2>&1 | tee build.log "$BUILD_LOG_DIR/compile-attempt-$ATTEMPT.log"; then
+            if make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" -j"$(nproc --all)" O="$OUT" KCFLAGS="$KCFLAGS" KCPPFLAGS="$KCPPFLAGS" CONFIG_FAKE_DISABLE="${CONFIG_FAKE_DISABLE:-}" Image 2>&1 | tee build.log "$BUILD_LOG_DIR/compile-attempt-$ATTEMPT.log"; then
               BUILD_EXIT_CODE=0
             fi
           fi
@@ -3031,7 +3037,7 @@ runs:
         fi
 
         if [ "${{ inputs.debug }}" == "true" ]; then
-          make V=1 LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" -j"$(nproc --all)" O="$COMMON_KERNEL_FOLDER/out" KCFLAGS="$KCFLAGS" KCPPFLAGS="$KCPPFLAGS" CONFIG_FAKE_DISABLE="$CONFIG_FAKE_DISABLE" INSTALL_MOD_PATH="$COMMON_KERNEL_FOLDER/out/install" modules_install 2>&1 | tee install.log
+          make V=1 LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" -j"$(nproc --all)" O="$COMMON_KERNEL_FOLDER/out" KCFLAGS="$KCFLAGS" KCPPFLAGS="$KCPPFLAGS" CONFIG_FAKE_DISABLE="${CONFIG_FAKE_DISABLE:-}" INSTALL_MOD_PATH="$COMMON_KERNEL_FOLDER/out/install" modules_install 2>&1 | tee install.log
 
           cp build.log "$DEBUG_ARTIFACTS_FOLDER/build.log"
           cp install.log "$DEBUG_ARTIFACTS_FOLDER/install.log"
@@ -3261,12 +3267,14 @@ runs:
 
         sed -i 's/do.check_boot_version=.*/do.check_boot_version=1/' anykernel.sh
         
-        case "$OP_BRANCH" in
-          wild/sm8850|wild/sm8845)
-            echo "Applying BBG efisp abl whitelist control patch"
-            patch -p1 < "$KERNEL_PATCHES_FOLDER/common/bbg/0001-Enable-volume-input-to-enable-bbg-efisp-patch.patch"
-          ;;
-        esac
+        if [ "$OP_BBG" = "true" ]; then
+          case "$OP_BRANCH" in
+            wild/sm8850|wild/sm8845)
+              echo "Applying BBG efisp abl whitelist control patch"
+              patch -p1 < "$KERNEL_PATCHES_FOLDER/common/bbg/0001-Enable-volume-input-to-enable-bbg-efisp-patch.patch"
+            ;;
+          esac
+        fi
         
         # <ksu_variant>-<ksu_version>-<model>-<kernel_version>-<os_version>-AnyKernel3
         # The artifact name keeps the original short X.Y.Z kernel version on
@@ -3349,6 +3357,7 @@ runs:
           echo ""
           echo "=== OnePlus Features ==="
           echo "Kernel Optimisations: ${{ env.OP_OPT }}"
+          echo "Network Enhancement: ${{ env.OP_NETWORK_ENHANCEMENT != 'false' && (env.OP_NETWORK_ENHANCEMENT == 'true' || env.OP_BBR == 'true' || env.OP_BBR3 == 'true' || env.OP_TTL == 'true' || env.OP_IP_SET == 'true') }}"
           echo "BBR: ${{ env.OP_BBR }}"
           echo "BBRv3: ${{ env.OP_BBR3 }}"
           echo "BBG: ${{ env.OP_BBG }}"
