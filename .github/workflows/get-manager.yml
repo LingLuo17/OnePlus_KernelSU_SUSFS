@@ -11,6 +11,16 @@ on:
         required: false
         type: string
         default: "正式 (Release)"
+      enable_bbg:
+        description: "构建总结展示：是否启用 BBG 基带保护"
+        required: false
+        type: boolean
+        default: false
+      enable_network_enhancement:
+        description: "构建总结展示：是否启用网络增强"
+        required: false
+        type: boolean
+        default: false
       use_nomount:
         description: "下载 NoMount 挂载元模块（需配合内核侧 CONFIG_NOMOUNT 构建，用户需自行刷入）"
         required: false
@@ -513,8 +523,8 @@ jobs:
             echo "|:---|:---|"
             echo "| SUSFS | ✅ 启用 |"
             echo "| Droidspaces 容器 & NTSync | $(flag "${{ inputs.enable_droidspaces_ntsync }}") |"
-            echo "| BBG 基带保护 | ✅ 启用 |"
-            echo "| 网络增强 | ✅ 启用 |"
+            echo "| BBG 基带保护 | $(flag "${{ inputs.enable_bbg }}") |"
+            echo "| 网络增强 | $(flag "${{ inputs.enable_network_enhancement }}") |"
             echo "| Re-Kernel 驱动 | $(flag "${{ inputs.use_rekernel }}") |"
             echo "| NoMount 元模块 | $(flag "${{ inputs.use_nomount }}") |"
             echo "| 优化级别 | \`${{ inputs.optimize_level }}\` |"

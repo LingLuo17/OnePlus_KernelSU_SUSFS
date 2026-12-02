@@ -47,6 +47,16 @@ on:
           - "正式 (Release)"
           - "最新 (HEAD)"
         default: "正式 (Release)"
+      enable_bbg:
+        description: '启用 BBG 基带保护'
+        required: false
+        type: boolean
+        default: false
+      enable_network_enhancement:
+        description: '启用网络增强（BBR/BBRv3、qdisc、IPSet + IPv6 NAT、TTL）'
+        required: false
+        type: boolean
+        default: false
       use_rekernel:
         description: '启用 Re-Kernel 驱动'
         required: false
@@ -324,8 +334,25 @@ jobs:
           # 已改为无条件写入，因此不勾选也能正常开机。
           dn=false
           [ "${{ inputs.enable_droidspaces_ntsync }}" = "true" ] && dn=true
-          merged_matrix=$(echo "$merged_matrix" | jq --argjson dn "$dn" 'map(.ds = $dn | .ntsync = $dn)')
+          bbg=false
+          [ "${{ inputs.enable_bbg }}" = "true" ] && bbg=true
+          net=false
+          [ "${{ inputs.enable_network_enhancement }}" = "true" ] && net=true
+          merged_matrix=$(echo "$merged_matrix" | jq \
+            --argjson dn "$dn" --argjson bbg "$bbg" --argjson net "$net" \
+            'map(
+              .ds = $dn
+              | .ntsync = $dn
+              | .bbg = ($bbg and (.bbg // false))
+              | .bbr = ($net and (.bbr // false))
+              | .bbr3 = ($net and (.bbr3 // false))
+              | .ttl = ($net and (.ttl // false))
+              | .ip_set = ($net and (.ip_set // false))
+              | .network_enhancement = $net
+            )')
           echo "Droidspaces/NTSync override: $dn"
+          echo "BBG override: $bbg"
+          echo "Network enhancement override: $net"
 
           # SUSFS hash fetch
           GITLAB_PROJECT_PATH="simonpunk/susfs4ksu"
@@ -982,6 +1009,8 @@ jobs:
       use_nomount: ${{ inputs.use_nomount || false }}
       use_rekernel: ${{ inputs.use_rekernel || false }}
       enable_droidspaces_ntsync: ${{ inputs.enable_droidspaces_ntsync || false }}
+      enable_bbg: ${{ inputs.enable_bbg || false }}
+      enable_network_enhancement: ${{ inputs.enable_network_enhancement || false }}
       optimize_level: ${{ inputs.optimize_level }}
       mlgo: ${{ inputs.mlgo || false }}
       mirror_toolchains: ${{ inputs.mirror_toolchains || false }}
@@ -1063,12 +1092,26 @@ jobs:
           declare -A device_info
           
           # matrix.json holds this build's devices (pre-override config);
-          # ds/ntsync are global overrides, apply them here to match reality.
+          # ds/ntsync/bbg/network are global overrides, apply them here to match reality.
           # sdp900ma comes from each device config (enabled by default).
           # 开机必需项不受影响，详见 action 里 Add Droidspaces support 的分层说明。
           dn=false
           [ "${{ inputs.enable_droidspaces_ntsync }}" = "true" ] && dn=true
-          JSON_BUILD_DATA=$(jq -c --argjson dn "$dn" 'map(.ds = $dn | .ntsync = $dn)' ./downloaded-artifacts/matrix.json)
+          bbg=false
+          [ "${{ inputs.enable_bbg }}" = "true" ] && bbg=true
+          net=false
+          [ "${{ inputs.enable_network_enhancement }}" = "true" ] && net=true
+          JSON_BUILD_DATA=$(jq -c --argjson dn "$dn" --argjson bbg "$bbg" --argjson net "$net" \
+            'map(
+              .ds = $dn
+              | .ntsync = $dn
+              | .bbg = ($bbg and (.bbg // false))
+              | .bbr = ($net and (.bbr // false))
+              | .bbr3 = ($net and (.bbr3 // false))
+              | .ttl = ($net and (.ttl // false))
+              | .ip_set = ($net and (.ip_set // false))
+              | .network_enhancement = $net
+            )' ./downloaded-artifacts/matrix.json)
           
           for file in $(find downloaded-artifacts -maxdepth 1 -name "*-AnyKernel3.zip" -type f | sort); do
             if [ -f "$file" ]; then
@@ -1169,15 +1212,7 @@ jobs:
 
           # Common features across ALL devices in this build (intersection)
           CF=()
-          jq -e 'all(.[]; (.hmbird   // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("🐦 HMBIRD")
-          jq -e 'all(.[]; (.bbr      // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("🚀 BBR")
-          jq -e 'all(.[]; (.bbr3     // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("🚀 BBRv3")
-          jq -e 'all(.[]; (.bbg      // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("🛡️ BBG")
-          jq -e 'all(.[]; (.ttl      // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("🌐 TTL")
-          jq -e 'all(.[]; (.ip_set   // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("🧱 IP_SET & IPv6 NAT")
           jq -e 'all(.[]; (.unicode  // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("🔧 Unicode Fix")
-          jq -e 'all(.[]; (.ds       // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("💻 Droidspaces")
-          jq -e 'all(.[]; (.ntsync   // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("🔃 NTSync")
           jq -e 'all(.[]; (.sdp900ma // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("🔌 Faster SDP Charging")
           if [ ${#CF[@]} -gt 0 ]; then
             COMMON_FEATURES=""
@@ -1220,6 +1255,8 @@ jobs:
           | SUSFS | $SUSFS_BASE_VERSION |
           | Hook 类型 | SUSFS Inline Hooks |
           | LTO | thin |
+          | BBG 基带保护 | ${{ inputs.enable_bbg && '开启' || '未开启' }} |
+          | 网络增强（BBR/BBRv3、qdisc、IPSet + IPv6 NAT、TTL） | ${{ inputs.enable_network_enhancement && '开启' || '未开启' }} |
           | Re-Kernel 驱动 | ${{ inputs.use_rekernel && '开启' || '未开启' }} |
           | NoMount 挂载元模块 | ${{ inputs.use_nomount && '开启' || '未开启' }} |
           | Droidspaces & NTSync | ${{ inputs.enable_droidspaces_ntsync && '开启' || '未开启' }} |

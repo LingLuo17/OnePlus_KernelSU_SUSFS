@@ -41,9 +41,9 @@ This repository builds **OnePlus (Oppo/Realme) device kernels** with GitHub Acti
 | 🙈 SUSFS | Kernel-level hiding working with KSU to complete environment spoofing |
 | 🔔 Re-Kernel | Optional Re-Kernel driver integration |
 | 🧷 NoMount | Optional NoMount VFS path-redirection metamodule; the matching companion module must be flashed separately |
-| 🛡️ BBG (Baseband Guard) | LSM-based protection for critical device partitions; abl/efisp whitelist for exploit devices |
+| 🛡️ BBG (Baseband Guard) | Optional LSM-based protection for critical device partitions; abl/efisp whitelist for exploit devices |
 | 🛠️ HMBIRD SCX | Scheduler extensions for SM8750/MT6991 devices |
-| 🌐 Network Enhancement | BBRv1 / BBRv3 congestion control, CAKE & PIE qdisc, IPSet + IPv6 NAT, TTL target support |
+| 🌐 Network Enhancement | Optional BBRv1 / BBRv3 congestion control, CAKE & PIE qdisc, IPSet + IPv6 NAT, TTL target support |
 | ✅ LTO | Link Time Optimisation enabled |
 | 🚀 Optimisation Patches | Memory, I/O, CPU scheduler, network and other general tunings |
 | ⚡ TMPFS XATTR / POSIX ACL | Extended TMPFS support for meta modules and Mountify |
@@ -163,9 +163,9 @@ A commit is a hash string representing the state of a repository at a certain po
 | 🙈 SUSFS | 内核级隐藏，配合 KSU 完成环境伪装 |
 | 🔔 Re-Kernel | 可选集成 Re-Kernel 驱动 |
 | 🧷 NoMount | 可选 NoMount VFS 路径重定向挂载元模块；需单独刷入配套模块 |
-| 🛡️ BBG 基带保护 | 基于 LSM 保护关键设备分区；efisp 漏洞设备可加入 abl/efisp 白名单 |
+| 🛡️ BBG 基带保护 | 可选基于 LSM 保护关键设备分区；efisp 漏洞设备可加入 abl/efisp 白名单 |
 | 🛠️ HMBIRD SCX | 适用于 SM8750/MT6991 设备的调度扩展 |
-| 🌐 网络增强 | BBRv1 / BBRv3 拥塞控制、CAKE 与 PIE qdisc、IPSet + IPv6 NAT、TTL 目标支持 |
+| 🌐 网络增强 | 可选 BBRv1 / BBRv3 拥塞控制、CAKE 与 PIE qdisc、IPSet + IPv6 NAT、TTL 目标支持 |
 | ✅ LTO | 启用链接时优化 |
 | 🚀 优化补丁 | 内存、输入输出、CPU 调度器、网络及其他通用调优 |
 | ⚡ TMPFS XATTR / POSIX ACL | 扩展 TMPFS 支持，用于元模块与 Mountify |

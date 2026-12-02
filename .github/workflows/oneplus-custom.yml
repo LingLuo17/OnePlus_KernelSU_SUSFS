@@ -206,6 +206,16 @@ on:
         required: false
         type: string
         default: ''
+      enable_bbg:
+        description: '启用 BBG 基带保护'
+        required: false
+        type: boolean
+        default: false
+      enable_network_enhancement:
+        description: '启用网络增强（BBR/BBRv3、qdisc、IPSet + IPv6 NAT、TTL）'
+        required: false
+        type: boolean
+        default: false
       use_rekernel:
         description: '启用 Re-Kernel 驱动'
         required: false
@@ -395,8 +405,23 @@ jobs:
           # 正常开机，只是没有容器和 NTSync。
           dn=false
           [ "${{ inputs.enable_droidspaces_ntsync }}" = "true" ] && dn=true
-          device=$(echo "$device" | jq -c --argjson dn "$dn" '.ds = $dn | .ntsync = $dn')
+          bbg=false
+          [ "${{ inputs.enable_bbg }}" = "true" ] && bbg=true
+          net=false
+          [ "${{ inputs.enable_network_enhancement }}" = "true" ] && net=true
+          device=$(echo "$device" | jq -c \
+            --argjson dn "$dn" --argjson bbg "$bbg" --argjson net "$net" \
+            '.ds = $dn
+            | .ntsync = $dn
+            | .bbg = ($bbg and (.bbg // false))
+            | .bbr = ($net and (.bbr // false))
+            | .bbr3 = ($net and (.bbr3 // false))
+            | .ttl = ($net and (.ttl // false))
+            | .ip_set = ($net and (.ip_set // false))
+            | .network_enhancement = $net')
           echo "Droidspaces/NTSync override: $dn"
+          echo "BBG override: $bbg"
+          echo "Network enhancement override: $net"
 
           # KernelSU 变体（固定默认分支：SukiSU-Nova→builtin, BakaSU→main, FinaSU→master）
           ksu_variant='${{ inputs.ksu_variant }}'
@@ -700,6 +725,8 @@ jobs:
       use_nomount: ${{ inputs.use_nomount || false }}
       use_rekernel: ${{ inputs.use_rekernel || false }}
       enable_droidspaces_ntsync: ${{ inputs.enable_droidspaces_ntsync || false }}
+      enable_bbg: ${{ inputs.enable_bbg || false }}
+      enable_network_enhancement: ${{ inputs.enable_network_enhancement || false }}
       optimize_level: ${{ inputs.optimize_level }}
       mlgo: ${{ inputs.mlgo || false }}
       mirror_toolchains: ${{ inputs.mirror_toolchains || false }}
