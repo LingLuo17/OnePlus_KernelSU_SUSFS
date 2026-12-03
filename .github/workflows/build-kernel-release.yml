@@ -1027,22 +1027,27 @@ jobs:
     env:
       REPO_OWNER: ${{ github.repository_owner }}
       REPO_NAME: ${{ github.event.repository.name }}
+      GH_REPO: ${{ github.repository }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       SUSFS_BASE_VERSION: ${{ needs.set-op-model.outputs.susfs_base_version }}
     steps:
-      - name: 📥 Checkout code
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: 🏷️ Generate and Create New Tag
+      - name: 🏷️ Resolve Release Tag and Target
         run: |
+          set -euo pipefail
           # Only search for tags starting with this SUSFS version
-          LATEST_MATCHING_TAG=$(gh api repos/$REPO_OWNER/$REPO_NAME/tags \
-            --jq "[.[] | select(.name | startswith(\"${SUSFS_BASE_VERSION}-r\"))] \
-                  | sort_by(.name | split(\"-r\")[1] | tonumber) \
-                  | last | .name // empty")
-          
+          LATEST_MATCHING_TAG=$(gh api --paginate "repos/$REPO_OWNER/$REPO_NAME/tags?per_page=100" \
+            --jq '.[] | .name' \
+            | awk -v prefix="${SUSFS_BASE_VERSION}-r" '
+                index($0, prefix) == 1 {
+                  n = substr($0, length(prefix) + 1)
+                  if (n ~ /^[0-9]+$/ && (best == "" || n + 0 > max)) {
+                    max = n + 0
+                    best = $0
+                  }
+                }
+                END { print best }
+              ')
+
           if [ -z "$LATEST_MATCHING_TAG" ]; then
             # No existing release for this version SUSFS → first release
             NEW_TAG="${SUSFS_BASE_VERSION}-r1"
@@ -1050,11 +1055,24 @@ jobs:
             # Only increment the -r* suffix of the latest release for this version
             NEW_TAG=$(echo "$LATEST_MATCHING_TAG" | awk -F'-r' '{printf "%s-r%d", $1, $2+1}')
           fi
-          
+
+          # If the branch was force-pushed while the build matrix was running,
+          # github.sha becomes unreachable and tagging it fails GitHub's
+          # workflow-permission check for GITHUB_TOKEN. Fall back to the branch tip.
+          TARGET_SHA="${{ github.sha }}"
+          BRANCH_SHA=$(gh api "repos/$REPO_OWNER/$REPO_NAME/git/ref/heads/${GITHUB_REF_NAME}" --jq '.object.sha' 2>/dev/null || true)
+          if [ -n "$BRANCH_SHA" ] && [ "$BRANCH_SHA" != "$TARGET_SHA" ]; then
+            CMP_STATUS=$(gh api "repos/$REPO_OWNER/$REPO_NAME/compare/${TARGET_SHA}...${BRANCH_SHA}" --jq '.status' 2>/dev/null || echo "diverged")
+            if [ "$CMP_STATUS" != "ahead" ] && [ "$CMP_STATUS" != "identical" ]; then
+              echo "::warning::${TARGET_SHA} is no longer an ancestor of ${GITHUB_REF_NAME} (${CMP_STATUS}); targeting ${BRANCH_SHA} instead"
+              TARGET_SHA="$BRANCH_SHA"
+            fi
+          fi
+
           echo "New tag: $NEW_TAG"
-          echo "NEW_TAG=${NEW_TAG}" >> $GITHUB_ENV
-          git tag $NEW_TAG
-          git push origin $NEW_TAG
+          echo "Target commit: $TARGET_SHA"
+          echo "NEW_TAG=${NEW_TAG}" >> "$GITHUB_ENV"
+          echo "TARGET_SHA=${TARGET_SHA}" >> "$GITHUB_ENV"
 
       - name: 📥 Download Artifacts
         uses: actions/download-artifact@v8
@@ -1342,8 +1360,11 @@ jobs:
               --repo "${{ env.REPO_OWNER }}/${{ env.REPO_NAME }}" \
               --title "${{ env.RELEASE_NAME }}" \
               --notes-file release_notes.md \
-              --target "${{ github.sha }}" \
+              --target "${{ env.TARGET_SHA }}" \
               $PRERELEASE_FLAG; then
+              break
+            fi
+            if gh release view "${{ env.NEW_TAG }}" --repo "${{ env.REPO_OWNER }}/${{ env.REPO_NAME }}" >/dev/null 2>&1; then
               break
             fi
             [ "$i" = 3 ] && exit 1
@@ -1358,7 +1379,7 @@ jobs:
           shopt -s nullglob
           for apk in ./downloaded-artifacts/*.apk; do
             echo "Uploading $apk..."
-            gh release upload "${{ env.NEW_TAG }}" "$apk" --clobber
+            gh release upload "${{ env.NEW_TAG }}" "$apk" --repo "${{ env.REPO_OWNER }}/${{ env.REPO_NAME }}" --clobber
           done
           shopt -u nullglob
           for file in ./downloaded-artifacts/*.zip; do
@@ -1367,7 +1388,7 @@ jobs:
                 *-Build-Logs.zip|AIO-BUILD-LOGS.zip) continue ;;
               esac
               echo "Uploading $file..."
-              gh release upload "${{ env.NEW_TAG }}" "$file" --clobber
+              gh release upload "${{ env.NEW_TAG }}" "$file" --repo "${{ env.REPO_OWNER }}/${{ env.REPO_NAME }}" --clobber
             fi
           done
 
