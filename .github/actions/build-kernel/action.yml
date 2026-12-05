@@ -1734,20 +1734,68 @@ runs:
              grep -q '^config KSU_SUSFS' "$KSU_FOLDER/kernel/Kconfig"; then
             echo "FinaSU built-in SUSFS integration detected (kernel/extension/susfs.c), skipping KSU-tree SUSFS patch"
             # 防回归校验（FinaSU scripts/check-susfs-upstream.sh 的等价检查）：
-            # 内核侧 50 号补丁引用的 KSU 侧符号必须全部由 FinaSU 内置实现提供，
-            # 缺失即 vmlinux 链接失败（undefined symbol），在此提前显式报错。
+            # 仅提取内核侧 50 号补丁新增 C 代码中真正引用的 KSU 侧外部符号
+            # （跳过 scripts/ 宿主工具、注释、字符串字面量与补丁内 static 定义），
+            # 避免 scripts/kallsyms.c 隐藏符号前缀表触发误报；若确实缺失符号则在
+            # 编译前显式报错。
             KERNEL_SIDE_PATCH="$SUSFS_FOLDER/kernel_patches/50_add_susfs_in_${SUSFS_KERNEL_BRANCH}.patch"
             [ -f "$KERNEL_SIDE_PATCH" ] || { echo "::error::内核侧 SUSFS 补丁不存在: $KERNEL_SIDE_PATCH"; exit 1; }
-            missing_sym=0
-            for sym in $(grep -oE '\b(ksu|my)_[A-Za-z0-9_]+|\bfake_status\b|\binitialize_fake_status\b' \
-                           "$KERNEL_SIDE_PATCH" | sort -u); do
-              if ! grep -RqsF --include='*.c' --include='*.h' -- "$sym" "$KSU_FOLDER/kernel"; then
-                echo "::error::FinaSU 内置 SUSFS 实现缺少内核侧补丁引用的符号: $sym"
-                missing_sym=1
-              fi
-            done
-            [ "$missing_sym" -eq 0 ] || exit 1
-            echo "FinaSU built-in SUSFS symbol check passed"
+            PY=python3
+            "$PY" -c '' >/dev/null 2>&1 || PY=python
+            "$PY" - "$KERNEL_SIDE_PATCH" "$KSU_FOLDER/kernel" <<'PY'
+        import pathlib, re, sys
+
+        patch_path = pathlib.Path(sys.argv[1])
+        ksu_kernel = pathlib.Path(sys.argv[2])
+
+        patch_text = patch_path.read_text(encoding="utf-8", errors="replace")
+        strip_re = re.compile(
+            r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
+        )
+        sym_pat = r'(?:_*ksu|my)_[A-Za-z0-9_]+|fake_status(?:_[A-Za-z0-9_]+)?|initialize_fake_status'
+        sym_re = re.compile(rf'\b(?:{sym_pat})\b')
+        local_static_re = re.compile(
+            rf'(?m)^\s*static\b[^;{{}}()=]*?\b({sym_pat})\b\s*(?:\[|=|;|\()'
+        )
+
+        required = set()
+        for section in re.split(r'(?=^diff --git )', patch_text, flags=re.M):
+            m = re.match(r'^diff --git a/(.+?) b/', section)
+            if not m:
+                continue
+            rel = m.group(1)
+            # Host tools/scripts (e.g. scripts/kallsyms.c, scripts/link-vmlinux.sh)
+            # are not linked against the kernel or KSU driver.
+            if rel.startswith("scripts/"):
+                continue
+            added = "\n".join(
+                line[1:] for line in section.splitlines()
+                if line.startswith("+") and not line.startswith("+++")
+            )
+            cleaned = strip_re.sub(" ", added)
+            local_static = set(local_static_re.findall(cleaned))
+            for sym in sym_re.findall(cleaned):
+                if sym not in local_static:
+                    required.add(sym)
+
+        if not required:
+            print("::error::未能从内核侧 SUSFS 补丁提取任何 KSU 符号，请检查补丁格式")
+            sys.exit(1)
+
+        ksu_code = strip_re.sub(
+            " ",
+            "\n".join(
+                p.read_text(encoding="utf-8", errors="replace")
+                for p in (*ksu_kernel.rglob("*.c"), *ksu_kernel.rglob("*.h"))
+            ),
+        )
+        missing = [s for s in sorted(required) if not re.search(rf'\b{re.escape(s)}\b', ksu_code)]
+        for sym in missing:
+            print(f"::error::FinaSU 内置 SUSFS 实现缺少内核侧补丁引用的符号: {sym}")
+        if missing:
+            sys.exit(1)
+        print(f"FinaSU built-in SUSFS symbol check passed ({len(required)} symbols)")
+        PY
           else
             echo "::error::FinaSU 检出缺少内置 SUSFS 集成（kernel/extension/susfs.c / KSU_SUSFS Kconfig 不存在）。"
             echo "::error::FinaSU 5b83330b（2026-10-23）起自带 SUSFS 集成，旧的 10_enable + 漂移补丁两步法已随上游重构废弃删除。"

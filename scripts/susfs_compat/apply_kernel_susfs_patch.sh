@@ -7,12 +7,14 @@
 # 而且被丢掉的 hunk 里往往带着后续 hunk 依赖的宏（如 fs/namespace.c 的
 # CL_COPY_MNT_NS），即使 patch 继续跑完也无法编译。
 #
-# 已覆盖的两类漂移：
+# 已覆盖的三类漂移/上游缺陷：
 #   1) include 上下文缺失（5.15 / 6.12 的厂商分支删了 vendor hook 头文件）
 #      → 打补丁前注入垫片行，打完补丁再删掉。垫片只用于让 hunk 定位，
 #        厂商分支本身并不需要这些 include。
 #   2) 目标函数被厂商重构（6.12 的 show_smap / show_smaps_rollup 被
 #      page-size-migration 改造）→ 跳过失败 hunk，按当前实现插入等价逻辑。
+#   3) 上游 6.6 / 6.12 补丁在 scripts/kallsyms.c 的 is_ignored_symbol() 中
+#      使用未声明的局部变量 p → 补齐 const char * const *p; 声明。
 #
 # 任何未修复的冲突都会以非零退出码显式失败，不会静默产出半成品内核。
 #
@@ -212,6 +214,55 @@ PY
 }
 
 fixup_task_mmu_smaps
+
+# susfs4ksu 重构 KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS 后改由宿主工具 scripts/kallsyms.c
+# 在编译期剔除符号；6.6 / 6.12 上游内核的 is_ignored_symbol() 已移除旧的局部变量 p，
+# 但上游 50 号补丁直接使用 `for (p = ksu_susfs_prefixes; ...)` 却漏声明 p，
+# 导致 HOSTCC scripts/kallsyms 编译失败。若循环前缺少 p 声明则补齐。
+fixup_scripts_kallsyms() {
+  local file="scripts/kallsyms.c"
+  [ -f "$file" ] || return 0
+  grep -q 'for (p = ksu_susfs_prefixes;' "$file" || return 0
+
+  "$PY" - "$file" <<'PY'
+import re, sys
+
+path = sys.argv[1]
+with open(path, encoding='utf-8', errors='surrogateescape') as f:
+    src = f.read()
+
+idx = src.find("static bool is_ignored_symbol(")
+if idx < 0:
+    sys.exit(2)
+m_end = re.search(r'\r?\n\}[ \t]*(?:\r?\n|\Z)', src[idx:])
+if not m_end:
+    sys.exit(2)
+end = idx + m_end.end()
+fn = src[idx:end]
+
+anchor = "\tif (ksu_susfs_symbol_hide)\n\t\tfor (p = ksu_susfs_prefixes;"
+apos = fn.find(anchor)
+if apos < 0:
+    sys.exit(2)
+
+if re.search(r'\bconst\s+char\s*\*\s*(?:const\s*)?\*\s*p\b', fn[:apos]):
+    sys.exit(3)
+
+fn_new = fn[:apos] + "\tconst char * const *p;\n\n" + fn[apos:]
+with open(path, 'w', encoding='utf-8', errors='surrogateescape') as f:
+    f.write(src[:idx] + fn_new + src[end:])
+PY
+  local rc=$?
+  if [ "$rc" -eq 0 ]; then
+    info "scripts/kallsyms.c 补齐 is_ignored_symbol() 缺失的局部变量 p 声明"
+  elif [ "$rc" -eq 3 ]; then
+    return 0
+  else
+    fail "scripts/kallsyms.c 兼容修复失败（rc=$rc），当前内核实现与预期不符"
+  fi
+}
+
+fixup_scripts_kallsyms
 
 # ---- 结果校验：不允许任何未处理的冲突或半应用状态 ----
 REJS=$(find . -name '*.rej' -not -path './.git/*' | wc -l)
