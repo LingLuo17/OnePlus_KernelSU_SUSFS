@@ -151,6 +151,47 @@ def fix_mtk_firmware_dotdot(root, version, soc):
     log("allowed MTK tfa98xx firmware under odm paths")
 
 
+def skip_mtk_mkp_module(root, soc):
+    """Skip loading MTK mkp.ko cleanly so EL2 Stage-2 does not lock rodata."""
+    if not (soc.startswith("dimensity") or soc.startswith("helio")):
+        return
+
+    path = root / "kernel/module/main.c"
+    if not path.is_file():
+        path = root / "kernel/module.c"
+    if not path.is_file():
+        return
+
+    text = path.read_text(encoding="utf-8", errors="surrogateescape")
+    if 'strcmp(info->name, "mkp") == 0' in text:
+        log("MTK mkp module skip already applied")
+        return
+
+    anchor = (
+        "\t/* Figure out module layout, and allocate all the memory. */\n"
+        "\tmod = layout_and_allocate(info, flags);\n"
+    )
+    if text.count(anchor) != 1:
+        log("MTK mkp module load_module anchor not matched; skip")
+        return
+
+    guard = (
+        "\tif (strcmp(info->name, \"mkp\") == 0) {\n"
+        "\t\tpr_info(\"Skipping module %s (incompatible with KernelSU)\\n\", info->name);\n"
+        "\t\terr = 0;\n"
+        "\t\tgoto free_copy;\n"
+        "\t}\n\n"
+    )
+
+    path.write_text(
+        text.replace(anchor, guard + anchor, 1),
+        encoding="utf-8",
+        errors="surrogateescape",
+        newline="\n",
+    )
+    log("added clean skip for MTK mkp module in load_module()")
+
+
 def main():
     if len(sys.argv) < 2:
         print("usage: apply_kernel_fixes.py <kernel-root> [soc]", file=sys.stderr)
@@ -167,6 +208,7 @@ def main():
     fix_task_struct_kabi(root, version)
     drop_test_task_ux_export(root, version)
     fix_mtk_firmware_dotdot(root, version, soc)
+    skip_mtk_mkp_module(root, soc)
     return 0
 
 
