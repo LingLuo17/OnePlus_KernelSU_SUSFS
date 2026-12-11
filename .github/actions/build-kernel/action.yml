@@ -1326,18 +1326,19 @@ runs:
           bash "$GITHUB_WORKSPACE/scripts/sukisu_uapi_sync/sync.sh" "$KSU_FOLDER"
         fi
 
-        # SukiSU 的 compat.mk 以 security.h 是否含 "struct selinux_state " 推断
-        # avc_has_perm() 是否带 selinux_state 参数。6.6 的 security.h 仍有该结构体，
-        # 但 avc_has_perm() 已是 5 参数签名，探测误判后 perm.c 多传一个参数而编译
-        # 失败。改为要求 avc.h 中 avc_has_perm() 的声明本身含 selinux_state。
+        # 旧版 SukiSU 的 compat.mk 仅以 security.h 是否含 "struct selinux_state "
+        # 推断 avc_has_perm() 是否带 selinux_state 参数。6.6 / 6.12 的 security.h
+        # 仍有该结构体，但 avc_has_perm() 已是 5 参数签名，误判会导致 perm.c 编译失败。
+        # 上游 de36302d 起已改为直接探测 avc.h 中 avc_has_perm() 的声明，命中时直接
+        # 跳过；仅对尚未修复的旧提交（如旧 Release 标签）继续打补丁。
         # 探测命令不能含不配对的括号，否则 make 解析 ifeq (...) 会报
         # "invalid syntax in conditional"，所以用正则 . 来匹配函数名的左括号。
         COMPAT_MK="$KSU_FOLDER/kernel/kbuild-config/compat.mk"
         if [ -f "$COMPAT_MK" ] \
            && grep -q 'struct selinux_state ' "$COMMON_KERNEL_FOLDER/security/selinux/include/security.h" \
            && ! grep -A3 'int avc_has_perm(' "$COMMON_KERNEL_FOLDER/security/selinux/include/avc.h" | grep -q 'selinux_state'; then
-          if grep -q 'grep -A3 "int avc_has_perm."' "$COMPAT_MK"; then
-            echo "compat.mk: avc_has_perm signature probe already patched"
+          if grep -qE '^[[:space:]]*ifeq .*avc_has_perm.*avc\.h' "$COMPAT_MK"; then
+            echo "compat.mk: avc_has_perm signature already probes avc.h, skipping"
           else
             python3 - "$COMPAT_MK" <<'PYEOF'
         import sys
