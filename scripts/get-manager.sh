@@ -49,7 +49,24 @@ if [ "${MANAGER_SOURCE:-ci}" = "release" ] && [ -n "${REL_APK_URL:-}" ]; then
       } >> $GITHUB_OUTPUT
 
       # 版本一致性自检：Release 标签提交对应的 KSU 版本应与管理器 versionCode 相同
-      REL_COUNT=$(git -C KernelSU rev-list --count "$REL_COMMIT" 2>/dev/null || echo "")
+      if [ "$VARIANT" == "SukiSU-Nova" ]; then
+        if [[ "${SUKISU_MAIN_COMMIT_COUNT:-}" =~ ^[0-9]+$ ]] && [ "$REL_COMMIT" = "${SUKISU_MAIN_HEAD_SHA:-}" ]; then
+          REL_COUNT="$SUKISU_MAIN_COMMIT_COUNT"
+        else
+          SUKISU_HDR=$(mktemp)
+          if curl -fsSL --retry 3 --retry-delay 3 --max-time 30 -G \
+              --data-urlencode "sha=$REL_COMMIT" --data "limit=1" \
+              -D "$SUKISU_HDR" -o /dev/null \
+              "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/commits"; then
+            REL_COUNT=$(tr -d '\r' < "$SUKISU_HDR" | sed -n 's/^[Xx]-[Tt]otal-[Cc]ount:[[:space:]]*\([0-9]*\).*/\1/p' | tail -n 1)
+          else
+            REL_COUNT=""
+          fi
+          rm -f "$SUKISU_HDR"
+        fi
+      else
+        REL_COUNT=$(git -C KernelSU rev-list --count "$REL_COMMIT" 2>/dev/null || echo "")
+      fi
       if [ -n "$REL_COUNT" ]; then
         REL_KSU_VERSION=$(ksu_version_of "$VARIANT" "$REL_COUNT")
         if [ "$MANAGER_VERSION" != "$REL_KSU_VERSION" ]; then
