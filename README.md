@@ -45,11 +45,13 @@ This repository builds **OnePlus (Oppo/Realme) device kernels** with GitHub Acti
 | 🛠️ HMBIRD SCX | Scheduler extensions for SM8750/MT6991 devices |
 | 🌐 Network Enhancement | Optional BBRv1 / BBRv3 congestion control, CAKE & PIE qdisc, IPSet + IPv6 NAT, TTL target support |
 | ✅ LTO | Link Time Optimisation enabled |
+| 🧠 MLGO | Optional Machine Learning-Guided Optimization (MLGO) for better kernel images |
 | 🚀 Optimisation Patches | Memory, I/O, CPU scheduler, network and other general tunings |
 | ⚡ TMPFS XATTR / POSIX ACL | Extended TMPFS support for meta modules and Mountify |
 | </> Unicode Bypass Fix | Prevent path traversal and other detections using non-printable Unicode codepoints |
 | 🐳 Droidspaces & NTSync | Optional container support with NTSync kernel compatibility |
 | 🔌 Faster SDP charging | Allow 900mA instead of 500mA for (SDP) USB data ports. (Host data port must support 900mA [USB 3.0 ports]) |
+| ♆♆ USB-ADB Gating | Control adb state based on USB connection state |
 
 ## 🚀 Usage
 
@@ -167,11 +169,13 @@ A commit is a hash string representing the state of a repository at a certain po
 | 🛠️ HMBIRD SCX | 适用于 SM8750/MT6991 设备的调度扩展 |
 | 🌐 网络增强 | 可选 BBRv1 / BBRv3 拥塞控制、CAKE 与 PIE qdisc、IPSet + IPv6 NAT、TTL 目标支持 |
 | ✅ LTO | 启用链接时优化 |
+| 🧠 MLGO | 可选机器学习引导优化（MLGO），生成更优的内核镜像 |
 | 🚀 优化补丁 | 内存、输入输出、CPU 调度器、网络及其他通用调优 |
 | ⚡ TMPFS XATTR / POSIX ACL | 扩展 TMPFS 支持，用于元模块与 Mountify |
 | </> Unicode 绕过修复 | 防止使用不可打印的 Unicode 码点进行路径穿越及其他检测 |
 | 🐳 Droidspaces & NTSync | 可选容器支持及 NTSync 内核兼容补丁 |
 | 🔌 Faster SDP charging | 允许 (SDP) USB 数据口使用 900 mA 而非 500 mA（主机数据口需支持 900 mA [USB 3.0 端口]） |
+| ♆♆ USB-ADB Gating | 根据 USB 连接状态控制 adb 开关 |
 
 ## 🚀 使用方法
 

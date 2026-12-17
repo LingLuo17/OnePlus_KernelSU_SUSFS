@@ -687,7 +687,22 @@ jobs:
         run: |
           set -euo pipefail
           echo "::group::Install dependencies"
-          sudo apt-get -o Acquire::Retries=3 update -qq || sudo apt-get -o Acquire::Retries=3 update
+
+          # Remove third-party repos that cause rate-limiting/403s on GitHub runners
+          sudo rm -f /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*azure*.list || true
+
+          # Retry loop for network resilience
+          for i in {1..5}; do
+            echo "Attempt $i: apt-get update..."
+            if sudo apt-get update -qq; then
+              break
+            fi
+            if [ "$i" -eq 5 ]; then
+              echo "❌ Failed after 5 attempts."
+              exit 1
+            fi
+            sleep 3
+          done
 
           # ubuntu-latest 已切到 26.04：liblz4-tool 过渡包被移除，直接安装 lz4
           PKGS="git curl ca-certificates build-essential clang lld flex bison
@@ -1232,6 +1247,7 @@ jobs:
           CF=()
           jq -e 'all(.[]; (.unicode  // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("🔧 Unicode Fix")
           jq -e 'all(.[]; (.sdp900ma // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("🔌 Faster SDP Charging")
+          jq -e 'all(.[]; (.usbadb_gate // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("♆♆ USB-ADB Gate")
           if [ ${#CF[@]} -gt 0 ]; then
             COMMON_FEATURES=""
             count=0
