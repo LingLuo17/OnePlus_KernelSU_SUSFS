@@ -122,7 +122,7 @@ jobs:
             SUKISU_BODY=$(mktemp)
             curl -fsSL --retry 3 --retry-delay 3 --max-time 30 \
               -D "$SUKISU_HDR" -o "$SUKISU_BODY" \
-              "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/commits?sha=main&limit=1"
+              "https://git.nya.shirkneko.top:20003/api/v1/repos/shirkneko/SukiSU/commits?sha=main&limit=1"
             KSU_GIT_VERSION=$(tr -d '\r' < "$SUKISU_HDR" | sed -n 's/^[Xx]-[Tt]otal-[Cc]ount:[[:space:]]*\([0-9]*\).*/\1/p' | tail -n 1)
             SUKISU_MAIN_HEAD_SHA=$(jq -r '.[0].sha // empty' "$SUKISU_BODY")
             rm -f "$SUKISU_HDR" "$SUKISU_BODY"
@@ -166,7 +166,7 @@ jobs:
       # 正式：管理器取官方「正式版」Release（prerelease=false，标签提交 + 该 Release 的 APK）；
       #       上游没有正式版 Release 时（如 BakaSU 只有 rc 预发布），
       #       改用官方默认分支最新上传构建，内核仍锁定该构建提交
-      # 最新：SukiSU-Nova 取 zako 滚动 Release（manager-ci 等预发布）的管理器 APK，内核锁定 main HEAD；
+      # 最新：SukiSU-Nova 取 nya 滚动 Release（manager-ci 等预发布）的管理器 APK，内核锁定 main HEAD；
       #       BakaSU 锁定默认分支 HEAD，管理器取与 HEAD 版本一致的最新构建（不限分支）；
       #       FinaSU 取 build-manager.yml 最新成功构建，内核锁定该构建提交
       - name: 选择管理器来源（构建通道）
@@ -196,7 +196,7 @@ jobs:
             # SukiSU-Nova 管理器现由 Codeberg 的滚动 manager-ci Release 发布。
             # 该标签只有预发布版：正式通道没有正式版时回退到它，最新通道直接取用。
             CODEBERG_API="https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases/tags/manager-ci"
-            REPO_URL="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git"
+            REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
             if [ "$CHANNEL_KIND" = "latest" ]; then
               CODEBERG_PICK_CI=1
               echo "最新通道：SukiSU-Nova 取 Codeberg 滚动 manager-ci"
@@ -348,14 +348,14 @@ jobs:
             REL_COMMIT="${SUKISU_MAIN_HEAD_SHA:-}"
             if [ -z "$REL_COMMIT" ]; then
               REL_COMMIT=$(curl -fsSL --retry 3 --retry-delay 3 --max-time 30 \
-                "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/commits?sha=main&limit=1" \
+                "https://git.nya.shirkneko.top:20003/api/v1/repos/shirkneko/SukiSU/commits?sha=main&limit=1" \
                 | jq -r '.[0].sha // empty' || true)
             fi
             if [ -z "$REL_COMMIT" ]; then
               REL_COMMIT=$(git ls-remote "$REPO_URL" "refs/heads/main" 2>/dev/null | awk '{print $1}' || true)
             fi
             if [ -z "$REL_COMMIT" ]; then
-              echo "::error::无法解析 zako SukiSU 的 main HEAD，不能对齐内核版本"
+              echo "::error::无法解析 nya SukiSU 的 main HEAD，不能对齐内核版本"
               exit 1
             fi
             echo "SukiSU-Nova 内核对齐 main HEAD ${REL_COMMIT:0:8}，管理器 $REL_APK_NAME"

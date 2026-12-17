@@ -240,9 +240,9 @@ jobs:
           ksu_type=$(echo "$ksu_options_normalized" | jq -r '.[0].type')
           ksu_ref=$(echo "$ksu_options_normalized" | jq -r '.[0].hash')
           
-          # SukiSU 已迁至 zako（Forgejo），ref 用 git ls-remote 解析；
+          # SukiSU 已迁至 nya（Forgejo），ref 用 git ls-remote 解析；
           # BakaSU/FinaSU 仍在 GitHub，沿用 GraphQL 校验。
-          SUKISU_REPO_URL="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git"
+          SUKISU_REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
           HEAD_REF="refs/heads/${ksu_ref}"
           TAG_REF="refs/tags/${ksu_ref}"
 
@@ -260,7 +260,7 @@ jobs:
                   $2 == t && !tg { tg = $1 }
                   END { print (hb ? hb : (pt ? pt : tg)) }')
                 [ -n "$resolved_sha" ] && break
-                echo "::warning::zako ref resolve failed (Attempt $ATTEMPT/3). Retrying in 5s..."
+                echo "::warning::nya ref resolve failed (Attempt $ATTEMPT/3). Retrying in 5s..."
                 resolved_sha=""
                 sleep 5
               done
@@ -1206,7 +1206,7 @@ jobs:
           ksu_display=$(ksu_display_value "$ksu_ref" "$ksu_resolved_hash")
 
           case "$ksu_type" in
-            SukiSU-Nova) KSU_REPO_URL="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU" ;;
+            SukiSU-Nova) KSU_REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU" ;;
             FinaSU) KSU_REPO_URL="https://github.com/LyraVoid/FinaSU" ;;
             *)      KSU_REPO_URL="https://github.com/Baka-SU/BakaSU" ;;
           esac
@@ -1219,7 +1219,7 @@ jobs:
             ksu_display="${RK_KSU_COMMIT:0:7}"
             case "$ksu_type" in
               SukiSU-Nova)
-                KSU_REPO_URL="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/commit/$RK_KSU_COMMIT"
+                KSU_REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU/commit/$RK_KSU_COMMIT"
                 ksu_ref="builtin @ ${RK_KSU_COMMIT:0:8}"
                 ;;
               FinaSU)

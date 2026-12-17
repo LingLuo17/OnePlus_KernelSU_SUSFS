@@ -1206,8 +1206,8 @@ runs:
           # builtin 分支：内置 SUSFS 支持
           KSU_INPUT="builtin"
         fi
-        SUKISU_REPO="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git"
-        SUKISU_API="https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU"
+        SUKISU_REPO="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
+        SUKISU_API="https://git.nya.shirkneko.top:20003/api/v1/repos/shirkneko/SukiSU"
         clone_sukisu() {
           local ref="$1"
           rm -rf KernelSU
@@ -1262,28 +1262,28 @@ runs:
         fi
 
         # builtin 分支的 kernel/Makefile 原本是迁移前的模板（旧仓库名、GitHub API、
-        # -4001 偏移），需改写为 zako 新仓库与新版公式（KSU_VERSION = 30000 + 提交数 + 996）。
+        # -4001 偏移），需改写为 nya 新仓库与新版公式（KSU_VERSION = 30000 + 提交数 + 996）。
         # 上游后来把版本逻辑拆到了 kernel/kbuild-config/version.mk，且默认值已是目标值，
         # 此时无需改写，只校验；仅旧布局（变量仍在 Makefile）才执行改写。
         KSU_MK="KernelSU/kernel/Makefile"
         KSU_VER_MK="KernelSU/kernel/kbuild-config/version.mk"
         if [ -f "$KSU_VER_MK" ]; then
-          # 新版布局：version.mk 已指向 zako 仓库并使用 +996 偏移，直接校验。
+          # 新版布局：version.mk 已指向 nya 仓库并使用 +996 偏移，直接校验。
           if ! grep -qE '^REPO_OWNER[[:space:]]*:= shirkneko$' "$KSU_VER_MK" \
              || ! grep -qE '^REPO_NAME[[:space:]]*:= SukiSU$' "$KSU_VER_MK" \
              || ! grep -qE '^VERSION_OFFSET[[:space:]]*:= 996$' "$KSU_VER_MK" \
-             || ! grep -qE '^RELEASE_API_BASE[[:space:]]*:= https://git\.zako\.shirkneko\.top:20004/' "$KSU_VER_MK"; then
+             || ! grep -qE '^RELEASE_API_BASE[[:space:]]*:= https://git\.(nya\.shirkneko\.top:20003|zako\.shirkneko\.top:20004)/' "$KSU_VER_MK"; then
             echo "::error::SukiSU version.mk 的版本来源与预期不符（上游可能再次调整），需重新适配"
             exit 1
           fi
-          echo "SukiSU 新版布局：version.mk 已指向 zako 仓库并使用 +996 偏移，跳过改写"
+          echo "SukiSU 新版布局：version.mk 已指向 nya 仓库并使用 +996 偏移，跳过改写"
         else
         python3 - "$KSU_MK" <<'PY'
         from pathlib import Path
         import sys
 
         path = Path(sys.argv[1])
-        api = "https://git.zako.shirkneko.top:20004/api/v1/repos/$(REPO_OWNER)/$(REPO_NAME)"
+        api = "https://git.nya.shirkneko.top:20003/api/v1/repos/$(REPO_OWNER)/$(REPO_NAME)"
         want = {
             "REPO_OWNER  :=": "REPO_OWNER  := shirkneko\n",
             "REPO_NAME   :=": "REPO_NAME   := SukiSU\n",
@@ -1320,7 +1320,7 @@ runs:
         if missing:
             raise SystemExit("SukiSU builtin kernel/Makefile 版本来源改写失败: " + ", ".join(missing))
         path.write_text("".join(out), encoding="utf-8")
-        print("Patched SukiSU builtin kernel/Makefile (zako repo, +996 offset)")
+        print("Patched SukiSU builtin kernel/Makefile (nya repo, +996 offset)")
         PY
         fi
         if grep -qE 'SukiSU-Nova|api\.github\.com' "$KSU_MK"; then
@@ -1464,7 +1464,7 @@ runs:
         echo "KSU_COMMIT_SHA=$KSU_COMMIT_SHA" >> $GITHUB_ENV
         echo "KSU_COMMIT_DATE=$(git log -1 --format=%cd --date=format:'%Y-%m-%d %H:%M:%S %z' 2>/dev/null || echo unknown)" >> $GITHUB_ENV
 
-        # 计算 KSUVER 用于 ZIP 命名（复用前面从 zako API 获取的提交计数，避免浅克隆依赖完整历史）
+        # 计算 KSUVER 用于 ZIP 命名（复用前面从 nya API 获取的提交计数，避免浅克隆依赖完整历史）
         COMMITS="${SUKISU_MAIN_COMMIT_COUNT:-}"
         if ! [[ "$COMMITS" =~ ^[0-9]+$ ]]; then
           COMMITS=$(curl -fsSL --retry 3 --retry-delay 3 --max-time 30 -D - -o /dev/null \

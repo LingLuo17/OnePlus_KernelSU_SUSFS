@@ -428,7 +428,7 @@ jobs:
           case "$ksu_variant" in
             SukiSU-Nova)
               ksu_hash="builtin"
-              KSU_REPO_URL="https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git"
+              KSU_REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
               ;;
             BakaSU)
               ksu_hash="main"

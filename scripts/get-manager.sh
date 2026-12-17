@@ -57,7 +57,7 @@ if [ "${MANAGER_SOURCE:-ci}" = "release" ] && [ -n "${REL_APK_URL:-}" ]; then
           if curl -fsSL --retry 3 --retry-delay 3 --max-time 30 -G \
               --data-urlencode "sha=$REL_COMMIT" --data "limit=1" \
               -D "$SUKISU_HDR" -o /dev/null \
-              "https://git.zako.shirkneko.top:20004/api/v1/repos/shirkneko/SukiSU/commits"; then
+              "https://git.nya.shirkneko.top:20003/api/v1/repos/shirkneko/SukiSU/commits"; then
             REL_COUNT=$(tr -d '\r' < "$SUKISU_HDR" | sed -n 's/^[Xx]-[Tt]otal-[Cc]ount:[[:space:]]*\([0-9]*\).*/\1/p' | tail -n 1)
           else
             REL_COUNT=""
