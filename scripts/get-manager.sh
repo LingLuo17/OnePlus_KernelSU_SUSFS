@@ -4,9 +4,9 @@ set -eo pipefail
 VARIANT="${KSU_VARIANT}"
 
 case "$VARIANT" in
-  "SukiSU-Nova") REPO="shirkneko/SukiSU";     KSUM="manager"; EXPECTED_BRANCH="main" ;;
-  "BakaSU") REPO="Baka-SU/BakaSU";           KSUM="manager"; EXPECTED_BRANCH="main" ;;
-  "FinaSU") REPO="LyraVoid/FinaSU";          KSUM="manager"; EXPECTED_BRANCH="master" ;;
+  "SukiSU-Nova") REPO="shirkneko/SukiSU" ;;
+  "BakaSU") REPO="Baka-SU/BakaSU" ;;
+  "FinaSU") REPO="LyraVoid/FinaSU"; EXPECTED_BRANCH="master" ;;
   *) echo "::error::未知变体: $VARIANT"; exit 1 ;;
 esac
 
@@ -15,8 +15,8 @@ CHANNEL_KIND="${CHANNEL_KIND:-}"
 PIN_MODE="${PIN_MODE:-}"
 if [ -z "$CHANNEL_KIND" ]; then
   case "${BUILD_CHANNEL}" in
-    最新*|latest*|HEAD*) CHANNEL_KIND="latest"; PIN_MODE="head" ;;
-    *)                   CHANNEL_KIND="release"; PIN_MODE="pin" ;;
+    最新*|测试*|latest*|HEAD*) CHANNEL_KIND="latest"; PIN_MODE="head" ;;
+    *)                        CHANNEL_KIND="release"; PIN_MODE="pin" ;;
   esac
 fi
 
@@ -28,16 +28,22 @@ ksu_version_of() {
   esac
 }
 
+# 版本号在 ABI 前，避免把 x86_64 的 64 当成 versionCode。
+apk_version() {
+  local name="${1##*/}"
+  if [[ "$name" =~ _([0-9]+)(-(arm64-v8a|armeabi-v7a|armv7|riscv64|x86_64|x86|universal))?(-release)?\.apk$ ]]; then
+    echo "${BASH_REMATCH[1]}"
+  fi
+}
+
 mkdir -p manager-artifacts
 
-# ==================== A. 正式通道：官方 Release 管理器 ====================
+# ==================== A. 官方 Release 管理器（含 SukiSU 的 manager-ci） ====================
 if [ "${MANAGER_SOURCE:-ci}" = "release" ] && [ -n "${REL_APK_URL:-}" ]; then
-  echo "正式通道：下载 Release $REL_TAG 的管理器（$REL_APK_NAME）..."
+  echo "下载 Release $REL_TAG 的管理器（$REL_APK_NAME）..."
   REL_APK="manager-artifacts/$(basename "$REL_APK_NAME")"
   if curl -sL --fail --retry 3 --max-time 300 -o "$REL_APK" "$REL_APK_URL"; then
-    # 先剥离 ABI 段再提取版本，避免 x86_64 的 "_64" 等数字尾巴被误当成 versionCode
-    CLEAN_NAME=$(basename "$REL_APK" | sed -E 's/-(arm64-v8a|armeabi-v7a|armv7|riscv64|x86_64|x86|universal)-release\.apk$/.apk/')
-    MANAGER_VERSION=$(echo "$CLEAN_NAME" | grep -oE '_[0-9]+' | tail -n 1 | tr -d '_')
+    MANAGER_VERSION=$(apk_version "$REL_APK")
     if [[ "${MANAGER_VERSION:-}" =~ ^[0-9]+$ ]]; then
       echo "Release 管理器版本: $MANAGER_VERSION（标签 $REL_TAG，提交 ${REL_COMMIT:0:8}）"
       echo "MANAGER_VERSION=$MANAGER_VERSION" >> $GITHUB_ENV
@@ -45,7 +51,9 @@ if [ "${MANAGER_SOURCE:-ci}" = "release" ] && [ -n "${REL_APK_URL:-}" ]; then
         echo "managerVer=$MANAGER_VERSION"
         echo "ksuCommit=$REL_COMMIT"
         echo "ksuBranch=$REL_TAG"
-        echo "channelTag=$REL_TAG"
+        if [ "$CHANNEL_KIND" = "release" ]; then
+          echo "channelTag=$REL_TAG"
+        fi
       } >> $GITHUB_OUTPUT
 
       # 版本一致性自检：Release 标签提交对应的 KSU 版本应与管理器 versionCode 相同
@@ -93,17 +101,16 @@ if [ "${MANAGER_SOURCE:-ci}" = "release" ] && [ -n "${REL_APK_URL:-}" ]; then
       echo "MANAGER_FETCH_OK=true" >> $GITHUB_ENV
       exit 0
     fi
-    echo "::warning title=正式通道回退::无法从 Release 管理器文件名解析版本（$(basename "$REL_APK")），改用官方默认分支构建"
+    echo "::warning::无法从 Release 管理器文件名解析版本（$(basename "$REL_APK")）"
   else
-    echo "::warning title=正式通道回退::Release 管理器下载失败，改用官方默认分支构建"
+    echo "::warning::Release 管理器下载失败"
   fi
   rm -rf manager-artifacts && mkdir -p manager-artifacts
 fi
 
-# SukiSU-Nova 管理器只能来自 Codeberg 的 Release；
-# 上面的正式/最新通道选择失败时直接报错，不再回退 GitHub Actions artifact。
-if [ "$VARIANT" == "SukiSU-Nova" ]; then
-  echo "::error::未能从 Codeberg Release 获取 SukiSU-Nova 管理器"
+# 正式版不混用测试构建；SukiSU 的测试版也只从 Forgejo Release 获取。
+if [ "$VARIANT" = "SukiSU-Nova" ] || { [ "$VARIANT" = "BakaSU" ] && [ "$CHANNEL_KIND" = "release" ]; }; then
+  echo "::error::未能从 $REPO Release 获取管理器（通道 $CHANNEL_KIND）"
   exit 1
 fi
 
@@ -145,8 +152,7 @@ if [ "$VARIANT" == "FinaSU" ] && [ "$PIN_MODE" != "head" ]; then
   APK_FILE="manager-artifacts/$APK_NAME"
 
   # APK 文件名形如 FinaSU_v1.0.10_33030-release.apk，末段数字即 versionCode
-  CLEAN_NAME=$(basename "$APK_FILE" | sed -E 's/-(arm64-v8a|armeabi-v7a|armv7|riscv64|x86_64|x86|universal)-release\.apk$/.apk/')
-  ACTUAL_VERSION=$(echo "$CLEAN_NAME" | grep -oE '_[0-9]+' | tail -n 1 | tr -d '_')
+  ACTUAL_VERSION=$(apk_version "$APK_FILE")
   if ! [[ "$ACTUAL_VERSION" =~ ^[0-9]+$ ]]; then
     echo "无法从 FinaSU 管理器 APK 文件名解析版本 ($(basename "$APK_FILE"))"
     exit 1
@@ -193,247 +199,103 @@ if [ "$VARIANT" == "FinaSU" ] && [ "$PIN_MODE" != "head" ]; then
   exit 0
 fi
 
-# ==================== C. SukiSU-Nova / BakaSU / FinaSU(latest)：官方 CI 构建的管理器 ====================
-# 最新通道：SukiSU-Nova 先锁定默认分支 HEAD，并把管理器限定为「版本与该 HEAD 一致」的构建，
-# 避免出现内核 35249 / 管理器 35248 这种版本错位。BakaSU / FinaSU 不锁默认分支 HEAD，
-# 直接取 build-manager.yml 按创建时间倒序的最新成功构建，内核锁定该构建提交。
-LATEST_PICK_BUILD=0
-if [ "$VARIANT" = "BakaSU" ] || [ "$VARIANT" = "FinaSU" ]; then
-  LATEST_PICK_BUILD=1
-fi
-HEAD_SHA=""
-HEAD_VERSION=""
-# SukiSU-Nova 两个通道都先算默认分支 HEAD 版本：正式通道 Release 解析失败、
-# 回退到 CI 产物时用它作为目标版本，过滤掉旧版本构建
-if [ "$LATEST_PICK_BUILD" = 0 ]; then
-  HEAD_SHA=$(git -C KernelSU rev-parse "origin/${EXPECTED_BRANCH}^{commit}" 2>/dev/null || true)
-  if [ -z "$HEAD_SHA" ]; then
-    HEAD_SHA=$(git ls-remote "https://github.com/$REPO.git" "refs/heads/$EXPECTED_BRANCH" 2>/dev/null | awk '{print $1}')
-  fi
-  if [ -n "$HEAD_SHA" ]; then
-    git -C KernelSU cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null || git -C KernelSU fetch -q origin "$HEAD_SHA" 2>/dev/null || true
-    HEAD_COUNT=$(git -C KernelSU rev-list --count "$HEAD_SHA" 2>/dev/null || echo "")
-    if [ -n "$HEAD_COUNT" ]; then
-      HEAD_VERSION=$(ksu_version_of "$VARIANT" "$HEAD_COUNT")
-    fi
-    echo "$EXPECTED_BRANCH HEAD ${HEAD_SHA:0:8} 对应 KSU 版本 ${HEAD_VERSION:-未知}"
-  else
-    echo "::warning::无法解析 $EXPECTED_BRANCH HEAD，管理器按最新构建选择"
-  fi
-fi
-
-# 回退 CI 时的目标版本：Release 标签提交优先，其次默认分支 HEAD
-TARGET_VERSION=""
-if [ -n "${REL_COMMIT:-}" ]; then
-  REL_COUNT=$(git -C KernelSU rev-list --count "$REL_COMMIT" 2>/dev/null || echo "")
-  if [ -z "$REL_COUNT" ]; then
-    git -C KernelSU fetch -q origin "$REL_COMMIT" 2>/dev/null || true
-    REL_COUNT=$(git -C KernelSU rev-list --count "$REL_COMMIT" 2>/dev/null || echo "")
-  fi
-  if [ -n "$REL_COUNT" ]; then
-    TARGET_VERSION=$(ksu_version_of "$VARIANT" "$REL_COUNT")
-    echo "目标版本：Release 提交 ${REL_COMMIT:0:8} -> $TARGET_VERSION"
-  fi
-fi
-if [ -z "$TARGET_VERSION" ] && [ -n "$HEAD_VERSION" ]; then
-  TARGET_VERSION="$HEAD_VERSION"
-  echo "目标版本：默认分支 HEAD -> $TARGET_VERSION"
-fi
-
-FILENAME="build-manager.yml"
-
-get_manager_artifacts() {
-  local artifacts="$1"
-  if [ "$VARIANT" == "BakaSU" ]; then
-    printf '%s' "$artifacts" | jq -r \
-      '.artifacts[] | select(.name == "Manager-release" or .name == "Spoofed-Manager-release") | "\(.name)\t\(.archive_download_url)"'
-  elif [ "$VARIANT" == "FinaSU" ]; then
-    # FinaSU 同时上传 manager-gradle / manager-check-reports / manager；
-    # 只有 manager 是重新签名后的可发布 APK。
-    printf '%s' "$artifacts" | jq -r \
-      '.artifacts[] | select(.name == "manager") | "\(.name)\t\(.archive_download_url)"'
-  else
-    printf '%s' "$artifacts" | jq -r --arg needle "$KSUM" \
-      '.artifacts[] | select((.name | ascii_downcase) | contains($needle)) | "\(.name)\t\(.archive_download_url)"'
-  fi
+# ==================== C. 最新通道：官方 CI 管理器 ====================
+ACTIONS_API="https://api.github.com/repos/$REPO/actions"
+actions_json() {
+  curl -fsSL --retry 3 --max-time 30 -H "Authorization: Bearer $GH_TOKEN" "$ACTIONS_API/$1"
 }
 
-# 仿 BakaSU_CI：正式通道只认官方默认分支最新上传（push 或手动触发）的 Manager 构建，
-# 并以下载到的 APK 文件名实测 versionCode 命名，确保包名与包内容严格一致
-# 注意：runs 列表 API 的排序/缓存在部分仓库不可靠（可能漏掉最新构建），
-# 而 created 日期过滤参数走可靠查询路径，因此按日期窗口从今天往回推进检索
-RUNS_BASE="https://api.github.com/repos/$REPO/actions/workflows/$FILENAME/runs?status=success"
-CAND_FILE=$(mktemp)
-TODAY=$(date -u +%Y-%m-%d)
-
-for DAYS in 0 7 30 90 365; do
-  if [ "$DAYS" -eq 0 ]; then
-    FROM="$TODAY"
-  else
-    FROM=$(date -u -d "today - $DAYS days" +%Y-%m-%d)
-  fi
-  echo "检索 $FROM ~ $TODAY 期间的 Manager 构建..."
-  for PAGE in 1 2 3; do
-    RUNS=""
-    for ATTEMPT in 1 2 3; do
-      RUNS=$(curl -s --fail --max-time 30 -H "Authorization: token ${GH_TOKEN}" \
-        "$RUNS_BASE&created=$FROM..$TODAY&per_page=30&page=$PAGE") && [ -n "$RUNS" ] && break
-      echo "查询构建列表失败，重试 ($ATTEMPT/3)..."
-      RUNS=""
-      sleep 3
-    done
-    RUN_COUNT=$(printf '%s' "$RUNS" | jq '.workflow_runs | length')
-    if [ "$RUN_COUNT" -eq 0 ]; then
-      break
+# FinaSU 沿用按日期窗口查找最新成功构建的策略。
+finasu_builds() {
+  local today from days page runs candidates
+  today=$(date -u +%Y-%m-%d)
+  for days in 0 7 30 90 365; do
+    from=$(date -u -d "today - $days days" +%Y-%m-%d)
+    candidates=$(
+      for page in 1 2 3; do
+        runs=$(actions_json "workflows/build-manager.yml/runs?status=success&created=$from..$today&per_page=30&page=$page") || exit 1
+        jq -r '.workflow_runs[]
+          | select(.event == "push" or .event == "workflow_dispatch")
+          | [.created_at, .id, .head_sha, .head_branch] | @tsv' <<< "$runs"
+        [ "$(jq '.workflow_runs | length' <<< "$runs")" -eq 30 ] || break
+      done
+    ) || return 1
+    if [ -n "$candidates" ]; then
+      sort -ru <<< "$candidates"
+      return
     fi
-    for INDEX in $(seq 0 $((RUN_COUNT - 1))); do
-      BUILD_ID=$(printf '%s' "$RUNS" | jq -r ".workflow_runs[$INDEX].id")
-      CAND_SHA=$(printf '%s' "$RUNS" | jq -r ".workflow_runs[$INDEX].head_sha")
-      CAND_BRANCH=$(printf '%s' "$RUNS" | jq -r ".workflow_runs[$INDEX].head_branch")
-      EVENT=$(printf '%s' "$RUNS" | jq -r ".workflow_runs[$INDEX].event")
-      CREATED=$(printf '%s' "$RUNS" | jq -r ".workflow_runs[$INDEX].created_at")
-      # 正式：只认官方默认分支上传的构建，跳过 PR / 其他分支
-      # 最新：接受任意分支的构建（跳过 PR），再按版本与 HEAD 匹配排序
-      if [ "$PIN_MODE" = "head" ]; then
-        if [ "$EVENT" != "push" ] && [ "$EVENT" != "workflow_dispatch" ]; then
-          echo "跳过构建 $BUILD_ID ($CAND_BRANCH/$EVENT): 非 push/手动触发构建"
-          continue
-        fi
-      elif [ "$CAND_BRANCH" != "$EXPECTED_BRANCH" ] || { [ "$EVENT" != "push" ] && [ "$EVENT" != "workflow_dispatch" ]; }; then
-        echo "跳过构建 $BUILD_ID ($CAND_BRANCH/$EVENT): 非官方 $EXPECTED_BRANCH 分支构建"
-        continue
-      fi
-      printf '%s\t%s\t%s\t%s\n' "$CREATED" "$BUILD_ID" "$CAND_SHA" "$CAND_BRANCH" >> "$CAND_FILE"
-    done
   done
-  if [ -s "$CAND_FILE" ]; then
-    break
-  fi
-done
+}
 
-if [ ! -s "$CAND_FILE" ]; then
-  rm -f "$CAND_FILE"
-  echo "未找到可用的 Manager 构建。"
-  exit 1
-fi
+download_manager_artifact() {
+  local id="$1" entry
+  echo "下载构建 $MANAGER_BUILD_ID ($MANAGER_BRANCH, $CREATED, ${MANAGER_HEAD_SHA:0:8}) 的管理器..."
+  rm -rf manager-artifacts || return 1
+  mkdir -p manager-artifacts || return 1
+  curl -fsSL --retry 3 --max-time 300 -H "Authorization: Bearer $GH_TOKEN" \
+    -o manager-artifacts/manager.zip "$ACTIONS_API/artifacts/$id/zip" || return 1
 
-# 去重后排序：
-#   正式 → 默认分支构建按时间倒序
-#   最新 → SukiSU-Nova 优先「版本与 HEAD 一致」的构建，其次默认分支，最后其他分支
-#          BakaSU/FinaSU 直接按构建时间倒序（最新 build-manager.yml 产物即目标）
-CAND_UNIQ=$(mktemp)
-sort -u -t$'\t' -k2,2 "$CAND_FILE" > "$CAND_UNIQ"
-rm -f "$CAND_FILE"
-
-PREF_SHA=""
-if [ "$PIN_MODE" = "head" ] && [ -n "$HEAD_VERSION" ]; then
-  while IFS=$'\t' read -r CREATED BUILD_ID CAND_SHA CAND_BRANCH; do
-    if [ "$CAND_SHA" = "$HEAD_SHA" ]; then
-      PREF_SHA="$CAND_SHA"
-      break
+  if [ "$VARIANT" = "BakaSU" ]; then
+    # Manager-release 含多个 ABI，只解压手机端 arm64-v8a 版本。
+    entry=$(unzip -Z1 manager-artifacts/manager.zip | awk '
+      /-arm64-v8a-release\.apk$/ && !/wear|spoofed|debug/ && !found { print; found=1 }') || return 1
+    [ -n "$entry" ] || return 1
+    unzip -oqj manager-artifacts/manager.zip "$entry" -d manager-artifacts || return 1
+    APK_FILE="manager-artifacts/${entry##*/}"
+  else
+    unzip -oq manager-artifacts/manager.zip -d manager-artifacts || return 1
+    APK_FILE=$(find manager-artifacts -type f -name "*-arm64-v8a-release.apk" -print -quit)
+    if [ -z "$APK_FILE" ]; then
+      APK_FILE=$(find manager-artifacts -type f -name "*release.apk" ! -name "*debug*" -print -quit)
     fi
-    git -C KernelSU cat-file -e "${CAND_SHA}^{commit}" 2>/dev/null \
-      || git -C KernelSU fetch -q origin "$CAND_SHA" 2>/dev/null \
-      || continue
-    CAND_COUNT=$(git -C KernelSU rev-list --count "$CAND_SHA" 2>/dev/null || echo "")
-    [ -n "$CAND_COUNT" ] || continue
-    if [ "$(ksu_version_of "$VARIANT" "$CAND_COUNT")" = "$HEAD_VERSION" ]; then
-      PREF_SHA="$CAND_SHA"
-      break
-    fi
-  done < <(sort -t$'\t' -k1,1r "$CAND_UNIQ" | head -n 40)
-  if [ -n "$PREF_SHA" ]; then
-    echo "优先选择与 HEAD 版本 $HEAD_VERSION 一致的构建提交 ${PREF_SHA:0:8}"
   fi
-fi
-
-ORDERED_FILE=$(mktemp)
-# 候选行格式：创建时间 \t 构建ID \t 提交 \t 分支（优先级在 awk 里补在第 1 列）
-if [ "$LATEST_PICK_BUILD" = 1 ] && [ "$PIN_MODE" = "head" ]; then
-  sort -t$'\t' -k1,1r "$CAND_UNIQ" \
-    | awk -F'\t' '{ print "0\t" $0 }' > "$ORDERED_FILE"
-else
-  sort -t$'\t' -k1,1r "$CAND_UNIQ" \
-    | awk -F'\t' -v pref="$PREF_SHA" -v br="$EXPECTED_BRANCH" \
-        '{ p = (pref != "" && $3 == pref) ? 0 : ($4 == br ? 1 : 2); print p "\t" $0 }' \
-    | sort -t$'\t' -k1,1n -k2,2r > "$ORDERED_FILE"
-fi
-rm -f "$CAND_UNIQ"
-
-CAND_COUNT=$(wc -l < "$ORDERED_FILE")
-echo "共找到 $CAND_COUNT 个可用构建，按优先级逐个尝试（以 APK 文件名实测版本）..."
+  rm -f manager-artifacts/manager.zip
+  [ -f "$APK_FILE" ] || return 1
+  MANAGER_VERSION=$(apk_version "$APK_FILE")
+  [[ "$MANAGER_VERSION" =~ ^[0-9]+$ ]]
+}
 
 MANAGER_VERSION=""
-MANAGER_BUILD_ID=""
-MANAGER_HEAD_SHA=""
-MANAGER_BRANCH=""
-while IFS=$'\t' read -r PRIO CREATED BUILD_ID CAND_SHA CAND_BRANCH; do
-  # 版本校验：改名后的仓库里还留着旧公式（40000+commits-2815）构建的 artifact，
-  # 直接取“最新构建”会拿到内核/管理器版本错位的包（如内核 29998 / 管理器 41184）。
-  if [ -n "$TARGET_VERSION" ]; then
-    git -C KernelSU cat-file -e "${CAND_SHA}^{commit}" 2>/dev/null \
-      || git -C KernelSU fetch -q origin "$CAND_SHA" 2>/dev/null \
-      || true
-    CAND_COUNT_CHECK=$(git -C KernelSU rev-list --count "$CAND_SHA" 2>/dev/null || echo "")
-    if [ -z "$CAND_COUNT_CHECK" ]; then
-      echo "跳过构建 $BUILD_ID ($CAND_BRANCH, $CREATED): 无法解析提交 ${CAND_SHA:0:8} 的版本"
-      continue
+if [ "$VARIANT" = "BakaSU" ]; then
+  # 按产物上传时间查找，跳过其他分支、PR、过期产物及未成功的构建。
+  PAGE=1
+  while :; do
+    DATA=$(actions_json "artifacts?name=Manager-release&per_page=100&page=$PAGE")
+    CANDIDATES=$(jq -r '
+      [.artifacts[]
+       | select(.name == "Manager-release" and .expired == false)
+       | select(.workflow_run.head_branch == "main")
+       | select(.workflow_run.repository_id == .workflow_run.head_repository_id)]
+      | sort_by(.created_at, .id) | reverse[]
+      | [.created_at, .workflow_run.id, .workflow_run.head_sha, .workflow_run.head_branch, .id]
+      | @tsv' <<< "$DATA")
+    while IFS=$'\t' read -r CREATED MANAGER_BUILD_ID MANAGER_HEAD_SHA MANAGER_BRANCH ARTIFACT_ID; do
+      [ -n "$ARTIFACT_ID" ] || continue
+      RUN=$(actions_json "runs/$MANAGER_BUILD_ID") || continue
+      jq -e --arg sha "$MANAGER_HEAD_SHA" '
+        .path == ".github/workflows/build-manager.yml" and .head_branch == "main"
+        and .head_sha == $sha and .conclusion == "success"
+        and (.event == "push" or .event == "workflow_dispatch")' <<< "$RUN" >/dev/null || continue
+      if download_manager_artifact "$ARTIFACT_ID"; then
+        break 2
+      fi
+    done <<< "$CANDIDATES"
+    [ "$(jq '.artifacts | length' <<< "$DATA")" -eq 100 ] || break
+    PAGE=$((PAGE + 1))
+  done
+else
+  # FinaSU 的 manager 是重新签名后的可发布 APK。
+  CANDIDATES=$(finasu_builds)
+  while IFS=$'\t' read -r CREATED MANAGER_BUILD_ID MANAGER_HEAD_SHA MANAGER_BRANCH; do
+    [ -n "$MANAGER_BUILD_ID" ] || continue
+    ARTIFACTS=$(actions_json "runs/$MANAGER_BUILD_ID/artifacts?per_page=100") || continue
+    ARTIFACT_ID=$(jq -r '[.artifacts[] | select(.name == "manager" and .expired == false)][0].id // empty' <<< "$ARTIFACTS")
+    [ -n "$ARTIFACT_ID" ] || continue
+    if download_manager_artifact "$ARTIFACT_ID"; then
+      break
     fi
-    CAND_VERSION=$(ksu_version_of "$VARIANT" "$CAND_COUNT_CHECK")
-    if [ "$CAND_VERSION" != "$TARGET_VERSION" ]; then
-      echo "跳过构建 $BUILD_ID ($CAND_BRANCH, $CREATED): 版本 $CAND_VERSION ≠ 目标 $TARGET_VERSION"
-      continue
-    fi
-  fi
-
-  ARTIFACTS=$(curl -s -H "Authorization: token ${GH_TOKEN}" \
-    "https://api.github.com/repos/$REPO/actions/runs/$BUILD_ID/artifacts")
-  CANDIDATE_LIST=$(get_manager_artifacts "$ARTIFACTS")
-  if [ -z "$CANDIDATE_LIST" ]; then
-    echo "跳过构建 $BUILD_ID ($CAND_BRANCH, $CREATED): 未找到包含 '$KSUM' 的产物"
-    continue
-  fi
-
-  echo "下载构建 $BUILD_ID ($CAND_BRANCH, $CREATED, ${CAND_SHA:0:8}) 的产物..."
-  rm -rf manager-artifacts
-  mkdir -p manager-artifacts
-  while IFS=$'\t' read -r NAME URL; do
-    SAFE_NAME=$(echo "$NAME" | tr '/ ' '__')
-    if ! curl -sL --fail -H "Authorization: token ${GH_TOKEN}" \
-      -o "manager-artifacts/$SAFE_NAME.zip" "$URL"; then
-      echo "下载 $NAME 失败"
-      continue
-    fi
-    mkdir -p "manager-artifacts/$SAFE_NAME"
-    unzip -oq "manager-artifacts/$SAFE_NAME.zip" -d "manager-artifacts/$SAFE_NAME" || echo "解压 $NAME 失败"
-    rm -f "manager-artifacts/$SAFE_NAME.zip"
-  done <<< "$CANDIDATE_LIST"
-
-  # 从 APK 文件名提取实测 versionCode 作为 artifact 命名
-  # 优先 arm64-v8a release（BakaSU 下游只保留这一个 ABI）
-  APK_FILE=$(find manager-artifacts -type f -name "*-arm64-v8a-release.apk" | head -n 1)
-  if [ -z "$APK_FILE" ]; then
-    APK_FILE=$(find manager-artifacts -type f -name "*release.apk" ! -name "*debug*" | head -n 1)
-  fi
-  if [ -z "$APK_FILE" ]; then
-    echo "跳过构建 $BUILD_ID ($CAND_BRANCH, $CREATED): artifact 中无 release APK"
-    continue
-  fi
-  # 先剥离 ABI 段再提取版本，避免 x86_64 的 "_64" 等数字尾巴被误当成 versionCode
-  CLEAN_NAME=$(basename "$APK_FILE" | sed -E 's/-(arm64-v8a|armeabi-v7a|armv7|riscv64|x86_64|x86|universal)-release\.apk$/.apk/')
-  ACTUAL_VERSION=$(echo "$CLEAN_NAME" | grep -oE '_[0-9]+' | tail -n 1 | tr -d '_')
-  if ! [[ "$ACTUAL_VERSION" =~ ^[0-9]+$ ]]; then
-    echo "跳过构建 $BUILD_ID ($CAND_BRANCH, $CREATED): 无法从 APK 文件名解析版本 ($(basename "$APK_FILE"))"
-    continue
-  fi
-
-  MANAGER_VERSION="$ACTUAL_VERSION"
-  MANAGER_BUILD_ID="$BUILD_ID"
-  MANAGER_HEAD_SHA="$CAND_SHA"
-  MANAGER_BRANCH="$CAND_BRANCH"
-  break
-done < "$ORDERED_FILE"
-rm -f "$ORDERED_FILE"
+  done <<< "$CANDIDATES"
+fi
 
 if [ -z "$MANAGER_VERSION" ]; then
   echo "未获取到可用的 Manager artifact。"
@@ -456,7 +318,7 @@ if [ "$VARIANT" == "FinaSU" ]; then
   echo "managerCertHash=$CERT_HASH" >> $GITHUB_OUTPUT
 fi
 
-# 内核侧将对齐到该构建的同一提交（BakaSU：直接检出；SukiSU-Nova：改写版本来源 REPO_BRANCH），
+# 内核侧将对齐到该构建的同一提交，
 # 因此对比"该提交对应的 KSU 版本"而非默认分支 HEAD 的版本
 PIN_COUNT=$(git -C KernelSU rev-list --count "$MANAGER_HEAD_SHA" 2>/dev/null || echo "")
 if [ -n "$PIN_COUNT" ]; then
@@ -475,30 +337,6 @@ fi
 
 echo "MANAGER_VERSION=$MANAGER_VERSION" >> $GITHUB_ENV
 echo "managerVer=$MANAGER_VERSION" >> $GITHUB_OUTPUT
-
-# 内核提交锁定策略：
-#   正式 → 锁定该构建提交（版本与管理器严格一致）
-#   最新 → SukiSU-Nova 锁定选择时刻的默认分支 HEAD；BakaSU/FinaSU 锁定产出管理器的构建提交
-if [ "$PIN_MODE" = "head" ] && [ -n "$HEAD_SHA" ] && [ "$LATEST_PICK_BUILD" = 0 ]; then
-  if [ -n "$HEAD_VERSION" ] && [ "$MANAGER_VERSION" != "$HEAD_VERSION" ]; then
-    echo "::warning::最新通道：未找到与 $EXPECTED_BRANCH HEAD 版本 $HEAD_VERSION 一致的管理器，回退到 $MANAGER_VERSION"
-  fi
-  echo "ksuCommit=$HEAD_SHA" >> $GITHUB_OUTPUT
-  echo "ksuBranch=$EXPECTED_BRANCH" >> $GITHUB_OUTPUT
-else
-  echo "ksuCommit=$MANAGER_HEAD_SHA" >> $GITHUB_OUTPUT
-  echo "ksuBranch=$MANAGER_BRANCH" >> $GITHUB_OUTPUT
-fi
-
-if [ "$VARIANT" == "BakaSU" ]; then
-  echo "仅保留 BakaSU arm64-v8a release 管理器..."
-  find manager-artifacts -type f -name "*.apk" ! -name "*-arm64-v8a-release.apk" -delete
-  find manager-artifacts -type f -name "*debug*.apk" -delete
-  if ! find manager-artifacts -type f -name "*-arm64-v8a-release.apk" | grep -q .; then
-    echo "未找到 BakaSU arm64-v8a release 管理器。"
-    exit 1
-  fi
-  find manager-artifacts -type f -name "*.apk" -print
-fi
-
+echo "ksuCommit=$MANAGER_HEAD_SHA" >> $GITHUB_OUTPUT
+echo "ksuBranch=$MANAGER_BRANCH" >> $GITHUB_OUTPUT
 echo "MANAGER_FETCH_OK=true" >> $GITHUB_ENV

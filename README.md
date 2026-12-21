@@ -37,7 +37,7 @@ This repository builds **OnePlus (Oppo/Realme) device kernels** with GitHub Acti
 | Feature | Description |
 |:---|:---|
 | 🔐 KernelSU Variants | Supports SukiSU-Nova / BakaSU / FinaSU variants, selectable at build time |
-| 🔀 Build Manager Channel | Release: latest **stable** upstream Release (tag commit + same-version manager), falls back to the newest official default-branch build when the upstream only ships pre-releases; Latest: SukiSU-Nova/BakaSU pin the default-branch HEAD and pick the newest manager build matching that version, while FinaSU uses the newest `build-manager.yml` build and pins that build's commit |
+| 🔀 Build Manager Channel | Choose the stable or test version of the manager to build AK3. |
 | 🙈 SUSFS | Kernel-level hiding working with KSU to complete environment spoofing |
 | 🔔 Re-Kernel | Optional Re-Kernel driver integration |
 | 🧷 NoMount | Optional NoMount VFS path-redirection metamodule; the matching companion module must be flashed separately |
@@ -61,8 +61,8 @@ This repository builds **OnePlus (Oppo/Realme) device kernels** with GitHub Acti
    - `OnePlus Custom Kernel Build` — pick one device (with kernel sub-version), choose SukiSU-Nova / BakaSU / FinaSU, custom kernel version name & build time
 3. Click **Run workflow** and fill in the parameters as needed
    - `build_channel`: build manager channel
-     - `正式 (Release)`: manager APK taken from the latest **stable** upstream Release (`prerelease=false`) and the kernel pinned to that release tag commit; when the upstream only ships rc/pre-releases (e.g. BakaSU), the newest official default-branch build is used and pinned instead
-     - `最新 (HEAD)`: SukiSU-Nova/BakaSU pin the default-branch HEAD and use the newest manager build matching that version (any branch); FinaSU uses the newest successful `build-manager.yml` build and pins the kernel to the same commit, so kernel and manager never drift apart
+     - `正式 (Release)` builds AK3 with the stable version of the manager.
+     - `最新 (HEAD)` builds AK3 with the test version of the manager.
 4. Once the build finishes, download the **Artifacts** from the run page:
    - `AnyKernel3.zip` — flashable zip (recommended; flash via custom Recovery or KSU manager)
 
@@ -161,7 +161,7 @@ A commit is a hash string representing the state of a repository at a certain po
 | 特性 | 说明 |
 |:---|:---|
 | 🔐 KernelSU 变体 | 支持 SukiSU-Nova / BakaSU / FinaSU 变体，构建时按需选择 |
-| 🔀 构建管理器通道 | 正式：上游最新**正式版** Release（标签提交 + 同版本管理器），上游只有预发布版时改用官方默认分支最新上传构建；最新：SukiSU-Nova/BakaSU 锁定默认分支 HEAD 并取与 HEAD 版本一致的最新构建，FinaSU 取最新 `build-manager.yml` 成功构建并锁定该构建提交 |
+| 🔀 构建管理器通道 | 可选使用正式版或测试版的管理器来构建 AK3。 |
 | 🙈 SUSFS | 内核级隐藏，配合 KSU 完成环境伪装 |
 | 🔔 Re-Kernel | 可选集成 Re-Kernel 驱动 |
 | 🧷 NoMount | 可选 NoMount VFS 路径重定向挂载元模块；需单独刷入配套模块 |
@@ -185,10 +185,10 @@ A commit is a hash string representing the state of a repository at a certain po
    - `OnePlus Custom Kernel Build` —— 选择单台设备（含内核子版本）、SukiSU-Nova / BakaSU / FinaSU、自定义内核版本名与构建时间
 3. 点击 **Run workflow**，按需填写参数
    - `build_channel`：构建管理器通道
-     - `正式 (Release)`：使用上游最新**正式版** Release（`prerelease=false`）的管理器 APK，内核检出该 Release 标签的同一提交；上游只有 rc/预发布版时（如 BakaSU），改用官方默认分支最新上传构建并锁定该提交
-     - `最新 (HEAD)`：SukiSU-Nova/BakaSU 内核锁定默认分支 HEAD，管理器取与 HEAD 版本号一致的最新构建（不限分支）；FinaSU 取最新一次 `build-manager.yml` 成功构建，并把内核锁定到该构建提交，避免内核与管理器版本错位
+     - `正式 (Release)` 使用正式版的管理器构建 AK3。
+     - `最新 (HEAD)` 使用测试版的管理器构建 AK3。
 4. 构建完成后，在本次运行页面下载 **Artifacts**：
-   - `AnyKernel3.zip` —— 卡刷包（推荐，配合自定义 Recovery 或 KSU 管理器刷入）
+   - `AnyKernel3.zip` —— 卡刷包（推荐，配合自定义 Recovery 或 KSU 管理器内刷入）
 
 > 💡 SUSFS 引用自动从 [susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu) 解析（对应 `gki-androidXX-Y.Y` 分支最新提交），无需手动填写。如需固定某个提交，见 [自定义提交配置](#-自定义提交配置)。
 
