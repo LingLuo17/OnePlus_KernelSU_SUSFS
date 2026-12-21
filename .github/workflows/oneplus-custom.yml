@@ -459,7 +459,11 @@ jobs:
           echo "✅ Single device matrix ready"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "model=$model" >> "$GITHUB_OUTPUT"
-          echo "model_display=$model_display" >> "$GITHUB_OUTPUT"
+          # Format the job label only after matching the original device option.
+          if [[ "$model_display" =~ ^(.+)-([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            model_display="${BASH_REMATCH[1]} · v${BASH_REMATCH[2]}"
+          fi
+          echo "model_display=$model_display · $os_version" >> "$GITHUB_OUTPUT"
           echo "::endgroup::"
 
   prepare_ccache:
@@ -501,7 +505,7 @@ jobs:
     secrets: inherit
 
   build:
-    name: build (${{ needs.set-matrix.outputs.model_display }}, ${{ inputs.ksu_variant }})
+    name: ${{ needs.set-matrix.outputs.model_display }} · ${{ inputs.ksu_variant }}
     needs: [set-matrix, mirror_toolchain, prepare_ccache, get-manager]
     if: |
       !cancelled() &&

@@ -595,7 +595,7 @@ jobs:
             OP15r) flat="OnePlus-15R" ;;
             *) flat="$dev" ;;
           esac
-            [ -n "$ver" ] && flat="$flat-$ver"
+            [ -n "$ver" ] && flat="$flat · v$ver"
             display_map=$(echo "$display_map" | jq --arg k "$stem" --arg v "$flat" '. + {($k): $v}')
           done < <(jq -r '.[].model' <<< "$merged_matrix" | sort -u)
 
@@ -661,7 +661,7 @@ jobs:
           if-no-files-found: warn
 
   build:
-    name: build (${{ matrix.model_display }}, ${{ matrix.soc }}, ${{ matrix.branch }}, ${{ matrix.manifest }}, ${{ matrix.android_version }}, ${{ matrix.kernel_version }}, ${{ matrix.os_version }}, ${{ matrix.ksu_type }})
+    name: ${{ matrix.model_display }} · ${{ matrix.os_version }} · ${{ matrix.ksu_type }}
     needs: [set-op-model, mirror_toolchain, prepare_ccache, get-manager]
     if: |
       !cancelled() &&
