@@ -625,6 +625,7 @@ jobs:
 
   prepare_ccache:
     name: Prepare ccache binary (download once)
+    if: ${{ !inputs.clean_build }}
     runs-on: ubuntu-24.04
     steps:
       # Download the custom ccache binary ONCE for the whole matrix and share it as
@@ -770,6 +771,7 @@ jobs:
           echo "::endgroup::"
 
       - name: Get prebuilt ccache (downloaded once by prepare_ccache)
+        if: ${{ !inputs.clean_build }}
         uses: actions/download-artifact@v8
         with:
           name: ccache-binary
@@ -777,6 +779,7 @@ jobs:
         continue-on-error: true
 
       - name: Install ccache (ECS by cctv18, shared via artifact)
+        if: ${{ !inputs.clean_build }}
         run: |
           set -uo pipefail
           echo "::group::Install ccache"
@@ -794,6 +797,7 @@ jobs:
           echo "::endgroup::"
 
       - name: ♻️ Configure ccache (bounded)
+        if: ${{ !inputs.clean_build }}
         run: |
           echo "::group::Configure ccache environment"
           set -euo pipefail
@@ -924,7 +928,7 @@ jobs:
           sudo rm -rf /tmp/* || true
           
           # Show ccache stats (don't clear it!)
-          if command -v ccache >/dev/null 2>&1; then
+          if [ "${{ inputs.clean_build }}" != "true" ] && command -v ccache >/dev/null 2>&1; then
             echo ""
             echo "📊 ccache statistics after build:"
             ccache -s

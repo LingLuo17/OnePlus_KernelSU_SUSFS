@@ -5,85 +5,66 @@ inputs:
   op_config_json:
     description: 'JSON string containing full device config'
     required: true
-    type: string
   ksu_type:
-    description: 'Select KSU Type'
+    description: 'Select SukiSU-Nova, BakaSU or FinaSU'
     required: true
-    type: choice
-    options:
-      - SukiSU-Nova
-      - BakaSU
-      - FinaSU
   ksu_branch_or_hash:
     description: 'KSU branch or commit hash (empty = auto-detect by ksu_type: SukiSU-Nova→builtin, BakaSU→main, FinaSU→master)'
     required: false
-    type: string
     default: ""
+  # Composite action inputs are strings, including flags passed by workflows.
   use_rekernel:
     description: 'Integrate the Re-Kernel driver in-tree (CONFIG_REKERNEL, netlink freeze/kill notifier)'
     required: false
-    type: boolean
-    default: false
+    default: 'false'
   use_nomount:
     description: 'Integrate the NoMount VFS path-redirection metamodule in-tree (CONFIG_NOMOUNT; companion module is shipped separately)'
     required: false
-    type: boolean
-    default: false
+    default: 'false'
   ksu_commit:
     description: 'Align the kernel-side KSU version source with the latest officially uploaded manager build: BakaSU checks KernelSU out at this commit, SukiSU-Nova rewrites its builtin Makefile REPO_BRANCH to it (empty = follow the passed branch/HEAD)'
     required: false
-    type: string
     default: ''
   ksu_cert_size:
     description: 'FinaSU only: manager signing certificate DER size in hex (0x...) for the kernel second trusted signature slot (empty = extract from the latest FinaSU release APK)'
     required: false
-    type: string
     default: ''
   ksu_cert_hash:
     description: 'FinaSU only: manager signing certificate SHA-256 hex for the kernel second trusted signature slot'
     required: false
-    type: string
     default: ''
   custom_version:
     description: 'Custom kernel version suffix for LOCALVERSION (leading "x.y.z" kernel version prefix is stripped automatically, e.g. "6.6.118-mykernel" becomes "-mykernel"; empty = -<android> KMI tag, e.g. -android15)'
     required: false
-    type: string
     default: ''
   susfs_commit_hash_or_branch:
     description: 'SUSFS branch or commit hash (empty = auto-detect by kernel version)'
     required: false
-    type: string
     default: ""
   build_timestamp:
     description: 'Custom kernel build timestamp shown in uname -a. Format: Wkd Mon DD HH:MM:SS UTC YYYY, e.g. "Tue Dec  1 08:10:00 UTC 2026"; weekday must match the date. Leave empty to use the current build time (UTC+8).'
     required: false
-    type: string
     default: ''
   optimize_level:
     description: 'Compiler optimization level (O2 or O3)'
     required: false
-    type: string
     default: O2
   mlgo:
     description: 'Enable ML compiler-guided optimization (regalloc advisor; skipped when the toolchain rejects the flag)'
     required: false
-    type: boolean
-    default: true
+    default: 'true'
   clean:
     description: 'Force clean build without ccache acceleration'
     required: false
-    type: boolean
-    default: false
+    default: 'false'
   debug:
     description: 'Enable dumping debug related artifacts'
     required: false
-    type: boolean
-    default: false
+    default: 'false'
   cache_stagger:
     description: 'Randomly delay cache upload to avoid contention in large matrices'
     required: false
-    type: boolean
-    default: true
+    default: 'true'
   github_token:
     description: 'GitHub Token'
     required: true
@@ -912,7 +893,7 @@ runs:
     - name: Restore ccache cache
       id: restore-ccache-cache
       uses: ./action-source/.github/actions/cache/restore
-      if: ${{ inputs.clean == false || inputs.clean == 'false' }}
+      if: ${{ inputs.clean == 'false' }}
       with:
         cache_path: ${{ env.CCACHE_DIR }}
         cache_key: ${{ inputs.ksu_type }}-v3-${{ env.MODEL_FLAT }}-${{ env.OP_OS_VERSION }}-${{ env.KERNEL_FULL_VER }}-${{ env.CLANG_VERSION_SHORT }}
@@ -923,6 +904,7 @@ runs:
           ${{ inputs.ksu_type }}-v3-${{ env.MODEL_FLAT }}-${{ env.OP_OS_VERSION }}-
 
     - name: Check and Prepare Caches
+      if: ${{ inputs.clean == 'false' }}
       shell: bash
       run: |
         echo "::group::Check ccache"
@@ -2593,7 +2575,7 @@ runs:
         echo "::endgroup::"
 
     - name: Add Re-Kernel
-      if: ${{ inputs.use_rekernel }}
+      if: ${{ inputs.use_rekernel == 'true' }}
       shell: bash
       run: |
         set -euo pipefail
@@ -2656,7 +2638,7 @@ runs:
         exit 1
 
     - name: Add NoMount
-      if: ${{ inputs.use_nomount }}
+      if: ${{ inputs.use_nomount == 'true' }}
       shell: bash
       run: |
         set -euo pipefail
@@ -2922,7 +2904,7 @@ runs:
         PYTHONWARNINGS: "ignore:invalid escape sequence"
       run: |
         set -euo pipefail
-        echo "::group::Build kernel with ccache optimization"
+        echo "::group::Build kernel"
         
         cd "$COMMON_KERNEL_FOLDER"
         : > "$COMMON_KERNEL_FOLDER/.scmversion"
@@ -2985,16 +2967,15 @@ runs:
         echo "👤 Build user: $KBUILD_BUILD_USER"
         echo "🖥️  Build host: $KBUILD_BUILD_HOST"
         
-        export CC="ccache clang"
-        export CXX="ccache clang++"
-        export HOSTCC="ccache clang"
-        export HOSTCXX="ccache clang++"
-        
         if [ "${{ inputs.clean }}" = "false" ]; then
+          export CC="ccache clang" CXX="ccache clang++"
           echo "🚀 ccache-accelerated build"
         else
+          export CCACHE_DISABLE=1
+          export CC=clang CXX=clang++
           echo "🧹 Clean build mode"
         fi
+        export HOSTCC="$CC" HOSTCXX="$CXX"
         
         OUT=out
         mkdir -p "$OUT"
@@ -3006,17 +2987,13 @@ runs:
         echo "which clang: $(which clang)"
         echo "CC: $CC"
         echo "CXX: $CXX"
-        echo "CCACHE_BASEDIR: ${CCACHE_BASEDIR:-not set}"
-        echo ""
-        
-        echo "ccache wrapper test:"
         clang --version 2>&1 | head -n1 || true
-        echo ""
-        echo "ccache configuration:"
-        ccache -p | grep -E "(compression|direct_mode|readonly_direct|depend|sloppiness)" || true
-        echo ""
-        echo "ccache pre-build status:"
-        ccache -s | head -n 20
+        if [ "${{ inputs.clean }}" = "false" ]; then
+          echo "ccache configuration:"
+          ccache -p | grep -E "(compression|direct_mode|readonly_direct|depend|sloppiness)" || true
+          echo "ccache pre-build status:"
+          ccache -s | head -n 20
+        fi
         echo "============================================"
         
         make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" O="$OUT" gki_defconfig
@@ -3078,6 +3055,14 @@ runs:
           echo "🔧 Disabled CONFIG_OPLUS_NFC (oplus_project unavailable built-in in GKI tree; matches n6 sibling config)"
         fi
 
+        # Respect opt-outs even if a vendor defconfig already enables a driver.
+        if [ "${{ inputs.use_rekernel }}" != "true" ]; then
+          scripts/config --file "$OUT/.config" -d REKERNEL -d REKERNEL_NETWORK
+        fi
+        if [ "${{ inputs.use_nomount }}" != "true" ]; then
+          scripts/config --file "$OUT/.config" -d NOMOUNT
+        fi
+
         make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" O="$OUT" olddefconfig
 
         # ── 开机必需配置守卫 ─────────────────────────────────────────────────────
@@ -3119,18 +3104,14 @@ runs:
         echo "Timestamp: $KBUILD_BUILD_TIMESTAMP"
         echo "Workspace: $WORKSPACE"
         
-        echo "ccache: ENABLED"
-        echo "  Dir: $CCACHE_DIR"
-        echo "  Base: $CCACHE_BASEDIR"
-        echo "  Max size: $CCACHE_MAXSIZE"
-        echo "  Compression: zstd level 3"
-        echo "  Features: readonly_direct, file_clone, inode_cache, depend"
-        echo "============================================"
-
-        if [ ! -d "$CCACHE_DIR" ] || [ -z "$(find "$CCACHE_DIR" -maxdepth 2 -type f -print -quit 2>/dev/null)" ]; then
-          echo "🔥 Priming cache with header preprocessing..."
-          make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" -C "$COMMON_KERNEL_FOLDER" O="$OUT" headers_install prepare 2>&1 | head -n 20 || true
-          echo ""
+        if [ "${{ inputs.clean }}" = "false" ]; then
+          echo "ccache: ENABLED ($CCACHE_DIR, $CCACHE_MAXSIZE)"
+          if [ ! -d "$CCACHE_DIR" ] || [ -z "$(find "$CCACHE_DIR" -maxdepth 2 -type f -print -quit 2>/dev/null)" ]; then
+            echo "🔥 Priming cache with header preprocessing..."
+            make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" -C "$COMMON_KERNEL_FOLDER" O="$OUT" headers_install prepare 2>&1 | head -n 20 || true
+          fi
+        else
+          echo "ccache: DISABLED"
         fi
         
         # ---------------------------------------------------------------
@@ -3231,15 +3212,11 @@ runs:
         echo "Image: $(numfmt --to=iec-i --suffix=B "$IMG_SIZE")"
         
         echo ""
-        echo "📊 ccache Post-Build Statistics"
-        echo "============================================"
-        ccache -s
-        echo "============================================"
         echo "::endgroup::"
 
     - name: 📊 ccache Post-Build Statistics
       id: ccache_stats
-      if: ${{ success() && (inputs.clean == false || inputs.clean == 'false') }}
+      if: ${{ success() && inputs.clean == 'false' }}
       shell: bash
       run: |
         set -euo pipefail
@@ -3529,6 +3506,7 @@ runs:
           echo "Faster SDP Charging Support: ${{ env.OP_SDP900MA }}"
           echo "USB based ADB gating support: ${{ env.OP_USBADB_GATE }}"
           echo "Re-Kernel: ${{ inputs.use_rekernel }}"
+          echo "NoMount: ${{ inputs.use_nomount }}"
           echo ""
           echo "Image SHA256: ${{ steps.collect_stats.outputs.image_sha256 }}"
           echo "AnyKernel3 ZIP SHA256: ${{ steps.create_zip.outputs.zip_sha256 }}"
@@ -3567,7 +3545,7 @@ runs:
         retention-days: 90
 
     - name: Upload ccache log
-      if: success() && inputs.debug == 'true' && steps.build_kernel_step.conclusion == 'success'
+      if: success() && inputs.clean == 'false' && inputs.debug == 'true' && steps.build_kernel_step.conclusion == 'success'
       uses: actions/upload-artifact@v7
       with:
         name: "${{ env.MODEL_FLAT }}_${{ env.OP_OS_VERSION }}_${{ env.KERNEL_FULL_VER }}_ccache.log"
@@ -3614,7 +3592,9 @@ runs:
         done
 
         df -h "${{ github.workspace }}" > "$LOG_DIR/disk-usage.txt" 2>&1 || true
-        ccache -s > "$LOG_DIR/ccache-stats.txt" 2>&1 || true
+        if [ "${{ inputs.clean }}" = "false" ]; then
+          ccache -s > "$LOG_DIR/ccache-stats.txt" 2>&1 || true
+        fi
 
         ls -la "$LOG_DIR"
 
@@ -3675,13 +3655,13 @@ runs:
 
     - name: 📥 Checkout Code
       uses: actions/checkout@v6
-      if: always() && steps.build_kernel_step.conclusion == 'success'
+      if: always() && inputs.clean == 'false' && steps.build_kernel_step.conclusion == 'success'
       with:
         path: main-source
         fetch-depth: 1
 
     - name: Save ccache cache
-      if: always() && steps.build_kernel_step.conclusion == 'success'
+      if: always() && inputs.clean == 'false' && steps.build_kernel_step.conclusion == 'success'
       continue-on-error: true
       uses: ./action-source/.github/actions/cache/save
       with:
