@@ -1393,6 +1393,9 @@ runs:
           bash "$GITHUB_WORKSPACE/scripts/sukisu_uapi_sync/sync.sh" "$KSU_FOLDER"
         fi
 
+        python3 "$GITHUB_WORKSPACE/scripts/susfs_compat/preserve_seccomp.py" \
+          SukiSU-Nova "$KSU_FOLDER/kernel/hook/setuid_hook.c"
+
         # 旧版 SukiSU 的 compat.mk 仅以 security.h 是否含 "struct selinux_state "
         # 推断 avc_has_perm() 是否带 selinux_state 参数。6.6 / 6.12 的 security.h
         # 仍有该结构体，但 avc_has_perm() 已是 5 参数签名，误判会导致 perm.c 编译失败。

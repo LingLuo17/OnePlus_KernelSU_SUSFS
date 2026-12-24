@@ -74,6 +74,10 @@ if ! grep -qx 'config KSU_SUSFS' kernel/Kconfig ||
   exit 1
 fi
 
+# The SUSFS patch and Next fixes replace the Zygote handlers.
+python3 "$GITHUB_WORKSPACE/scripts/susfs_compat/preserve_seccomp.py" \
+  "$KSU_VARIANT" kernel/hook/setuid_hook.c
+
 # On newer out-of-tree builds src may already include the path to srctree.
 sed -i 's|^KSU_KERNEL_DIR := $(srctree)/$(src)$|KSU_KERNEL_DIR := $(if $(wildcard $(srctree)/$(src)/Kbuild),$(srctree)/$(src),$(src))|' kernel/Kbuild
 echo "$KSU_VARIANT $KSUVER using SUSFS inline hooks ($sus_version)"
