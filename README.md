@@ -6,13 +6,8 @@
 
 [![Release](https://img.shields.io/github/v/release/LingLuo17/OnePlus_KernelSU_SUSFS?label=Release&style=flat-square&logo=github&logoColor=white&color=2ea44f)](https://github.com/LingLuo17/OnePlus_KernelSU_SUSFS/releases)
 [![Coolapk](https://img.shields.io/badge/Follow-Coolapk-3DDC84?style=flat-square&logo=android&logoColor=white)](http://www.coolapk.com/u/38407386)
-[<img src="https://img.shields.io/badge/Join-QQ%20Group-blue?style=flat-square&logo=github&logoColor=white">](https://qm.qq.com/q/9Wr9DiJJ9C)
-[![KernelSU](https://img.shields.io/badge/KernelSU-Supported-5AA300?style=flat-square)](https://github.com/tiann/KernelSU)
-[![KernelSU-Next](https://img.shields.io/badge/KernelSU--Next-Supported-5AA300?style=flat-square)](https://github.com/KernelSU-Next/KernelSU-Next)
-[![SukiSU-Nova](https://img.shields.io/badge/SukiSU--Nova-Supported-5AA300?style=flat-square)](https://git.nya.shirkneko.top:20003/shirkneko/SukiSU)
-[![BakaSU](https://img.shields.io/badge/BakaSU-Supported-5AA300?style=flat-square)](https://github.com/Baka-SU/BakaSU)
-[![FinaSU](https://img.shields.io/badge/FinaSU-Supported-5AA300?style=flat-square)](https://github.com/LyraVoid/FinaSU)
-[![SUSFS](https://img.shields.io/badge/SUSFS-Integrated-E67E22?style=flat-square)](https://gitlab.com/simonpunk/susfs4ksu)
+[![QQ Group](https://img.shields.io/badge/QQ-Group-12B7F5?style=flat-square&logo=qq&logoColor=white)](https://qm.qq.com/q/PZIFvlcbqU)
+[![Telegram LingLuokernel](https://img.shields.io/badge/Telegram-LingLuokernel-0088CC?style=flat&logo=telegram&logoColor=26A5E4)](https://t.me/LingLuokernel)
 
 **English** | [简体中文](#chinese)
 
@@ -20,7 +15,7 @@
 
 ## 📖 Introduction
 
-This repository builds **OnePlus (Oppo/Realme) device kernels** with GitHub Actions, integrating KernelSU / KernelSU-Next / SukiSU-Nova / BakaSU / FinaSU and the SUSFS kernel-level hiding solution, plus practical patches such as BBG and network enhancements.
+This repository builds **OnePlus device kernels** with GitHub Actions, integrating KernelSU / KernelSU-Next / SukiSU-Nova / BakaSU / FinaSU and the SUSFS kernel-level hiding solution, plus practical patches such as BBG and network enhancements.
 
 - The build workflows are adapted from [WildKernels/OnePlus_KernelSU_SUSFS](https://github.com/WildKernels/OnePlus_KernelSU_SUSFS)
 - Supported devices: **Android 15 / Android 16 (ColorOS)** OnePlus devices, covering GKI `5.10 / 5.15 / 6.1 / 6.6 / 6.12`
@@ -144,7 +139,7 @@ A commit is a hash string representing the state of a repository at a specific p
 
 ## 📖 简介
 
-本仓库通过 GitHub Actions 自动编译 **一加（Oppo/Realme）设备内核**，集成 KernelSU / KernelSU-Next / SukiSU-Nova / BakaSU / FinaSU 与 SUSFS 内核级隐藏方案，并附带 BBG 基带保护、网络增强等实用补丁。
+本仓库通过 GitHub Actions 自动编译 **一加设备内核**，集成 KernelSU / KernelSU-Next / SukiSU-Nova / BakaSU / FinaSU 与 SUSFS 内核级隐藏方案，并附带 BBG 基带保护、网络增强等实用补丁。
 
 - 构建工作流修改自 [WildKernels/OnePlus_KernelSU_SUSFS](https://github.com/WildKernels/OnePlus_KernelSU_SUSFS)
 - 支持设备：**Android 15 / Android 16（ColorOS）** 一加设备，覆盖 GKI `5.10 / 5.15 / 6.1 / 6.6 / 6.12`
