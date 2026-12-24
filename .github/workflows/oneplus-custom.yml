@@ -184,10 +184,12 @@ on:
         required: true
         type: choice
         options:
+          - KernelSU
+          - KernelSU-Next
           - SukiSU-Nova
           - BakaSU
           - FinaSU
-        default: FinaSU
+        default: KernelSU
       build_channel:
         description: '构建管理器通道'
         required: false
@@ -272,6 +274,7 @@ jobs:
         with:
           sparse-checkout: |
             configs/
+            scripts/ksu_variant.sh
           sparse-checkout-cone-mode: false
 
       - name: 🔍 Generate single-device matrix
@@ -423,26 +426,9 @@ jobs:
           echo "BBG override: $bbg"
           echo "Network enhancement override: $net"
 
-          # KernelSU 变体（固定默认分支：SukiSU-Nova→builtin, BakaSU→main, FinaSU→master）
           ksu_variant='${{ inputs.ksu_variant }}'
-          case "$ksu_variant" in
-            SukiSU-Nova)
-              ksu_hash="builtin"
-              KSU_REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
-              ;;
-            BakaSU)
-              ksu_hash="main"
-              KSU_REPO_URL="https://github.com/Baka-SU/BakaSU.git"
-              ;;
-            FinaSU)
-              ksu_hash="master"
-              KSU_REPO_URL="https://github.com/LyraVoid/FinaSU.git"
-              ;;
-            *)
-              echo "::error::Unsupported KernelSU variant: $ksu_variant"
-              exit 1
-              ;;
-          esac
+          source scripts/ksu_variant.sh "$ksu_variant"
+          ksu_hash="$KSU_BRANCH"
 
           # 校验 ref 存在（40 位 commit 直接放行）
           if [[ ! "$ksu_hash" =~ ^[0-9a-f]{40}$ ]]; then
@@ -511,6 +497,7 @@ jobs:
     if: |
       !cancelled() &&
       needs.set-matrix.result == 'success' &&
+      (needs.get-manager.result == 'success' || (inputs.ksu_variant != 'KernelSU' && inputs.ksu_variant != 'KernelSU-Next')) &&
       (needs.mirror_toolchain.result == 'success' || needs.mirror_toolchain.result == 'skipped')
     # 钉在 24.04：ZyC / Android 预编译工具链依赖旧 glibc 与 libxml2.so.2，
     # ubuntu-latest 滚到 26.04 后这些二进制在 kconfig 阶段即失败。
@@ -675,8 +662,8 @@ jobs:
           ksu_branch_or_hash: ${{ fromJSON(needs.set-matrix.outputs.matrix)[0].ksu_resolved_hash }}
           use_rekernel: ${{ inputs.use_rekernel }}
           use_nomount: ${{ inputs.use_nomount || false }}
-          # BakaSU/FinaSU：内核侧检出到官方最新上传 Manager 构建的同一提交（空=跟随 ksu_branch_or_hash）
           ksu_commit: ${{ needs.get-manager.outputs.ksuCommit }}
+          manager_version: ${{ needs.get-manager.outputs.managerVer }}
           # FinaSU：管理器签名证书（内核第二信任槽对齐用，空=构建时回退 Release APK 提取）
           ksu_cert_size: ${{ needs.get-manager.outputs.managerCertSize }}
           ksu_cert_hash: ${{ needs.get-manager.outputs.managerCertHash }}

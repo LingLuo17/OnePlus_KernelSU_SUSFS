@@ -3,12 +3,9 @@ set -eo pipefail
 
 VARIANT="${KSU_VARIANT}"
 
-case "$VARIANT" in
-  "SukiSU-Nova") REPO="shirkneko/SukiSU" ;;
-  "BakaSU") REPO="Baka-SU/BakaSU" ;;
-  "FinaSU") REPO="LyraVoid/FinaSU"; EXPECTED_BRANCH="master" ;;
-  *) echo "::error::未知变体: $VARIANT"; exit 1 ;;
-esac
+source "$(dirname "$0")/ksu_variant.sh" "$VARIANT"
+REPO="$KSU_REPO"
+EXPECTED_BRANCH="$KSU_BRANCH"
 
 # 通道兜底解析（选择步骤异常时仍能按输入判断）
 CHANNEL_KIND="${CHANNEL_KIND:-}"
@@ -24,7 +21,7 @@ ksu_version_of() {
   case "$1" in
     SukiSU-Nova) echo $((30000 + $2 + 996)) ;;
     BakaSU) echo $((30700 + $2)) ;;
-    FinaSU) echo $((30000 + $2)) ;;
+    KernelSU|KernelSU-Next|FinaSU) echo $((30000 + $2)) ;;
   esac
 }
 
@@ -42,7 +39,8 @@ mkdir -p manager-artifacts
 if [ "${MANAGER_SOURCE:-ci}" = "release" ] && [ -n "${REL_APK_URL:-}" ]; then
   echo "下载 Release $REL_TAG 的管理器（$REL_APK_NAME）..."
   REL_APK="manager-artifacts/$(basename "$REL_APK_NAME")"
-  if curl -sL --fail --retry 3 --max-time 300 -o "$REL_APK" "$REL_APK_URL"; then
+  if curl -sL --fail --retry 3 --max-time 300 -o "$REL_APK" "$REL_APK_URL" &&
+     unzip -tq "$REL_APK" >/dev/null; then
     MANAGER_VERSION=$(apk_version "$REL_APK")
     if [[ "${MANAGER_VERSION:-}" =~ ^[0-9]+$ ]]; then
       echo "Release 管理器版本: $MANAGER_VERSION（标签 $REL_TAG，提交 ${REL_COMMIT:0:8}）"
@@ -109,7 +107,7 @@ if [ "${MANAGER_SOURCE:-ci}" = "release" ] && [ -n "${REL_APK_URL:-}" ]; then
 fi
 
 # 正式版不混用测试构建；SukiSU 的测试版也只从 Forgejo Release 获取。
-if [ "$VARIANT" = "SukiSU-Nova" ] || { [ "$VARIANT" = "BakaSU" ] && [ "$CHANNEL_KIND" = "release" ]; }; then
+if [ "$VARIANT" = "SukiSU-Nova" ] || { [ "$VARIANT" != "FinaSU" ] && [ "$CHANNEL_KIND" = "release" ]; }; then
   echo "::error::未能从 $REPO Release 获取管理器（通道 $CHANNEL_KIND）"
   exit 1
 fi
@@ -235,10 +233,14 @@ download_manager_artifact() {
   curl -fsSL --retry 3 --max-time 300 -H "Authorization: Bearer $GH_TOKEN" \
     -o manager-artifacts/manager.zip "$ACTIONS_API/artifacts/$id/zip" || return 1
 
-  if [ "$VARIANT" = "BakaSU" ]; then
-    # Manager-release 含多个 ABI，只解压手机端 arm64-v8a 版本。
-    entry=$(unzip -Z1 manager-artifacts/manager.zip | awk '
-      /-arm64-v8a-release\.apk$/ && !/wear|spoofed|debug/ && !found { print; found=1 }') || return 1
+  if [ "$VARIANT" != "FinaSU" ]; then
+    # 仅上传选中的正式签名 APK，排除 Next 的 spoofed 版和中间产物。
+    entry=$(unzip -Z1 manager-artifacts/manager.zip | awk -F/ -v abi="$MANAGER_ABI" -v prefix="$MANAGER_PREFIX" '
+      /-release\.apk$/ && tolower($0) !~ /wear|spoofed|debug|armeabi|x86|riscv/ {
+        if (prefix != "" && index($NF, prefix) != 1) next
+        if (abi == "arm64-v8a" && !/-arm64-v8a-release\.apk$/) next
+        if (!found) { print; found=1 }
+      }') || return 1
     [ -n "$entry" ] || return 1
     unzip -oqj manager-artifacts/manager.zip "$entry" -d manager-artifacts || return 1
     APK_FILE="manager-artifacts/${entry##*/}"
@@ -251,20 +253,21 @@ download_manager_artifact() {
   fi
   rm -f manager-artifacts/manager.zip
   [ -f "$APK_FILE" ] || return 1
+  unzip -tq "$APK_FILE" >/dev/null || return 1
   MANAGER_VERSION=$(apk_version "$APK_FILE")
   [[ "$MANAGER_VERSION" =~ ^[0-9]+$ ]]
 }
 
 MANAGER_VERSION=""
-if [ "$VARIANT" = "BakaSU" ]; then
+if [ "$VARIANT" != "FinaSU" ]; then
   # 按产物上传时间查找，跳过其他分支、PR、过期产物及未成功的构建。
   PAGE=1
   while :; do
-    DATA=$(actions_json "artifacts?name=Manager-release&per_page=100&page=$PAGE")
-    CANDIDATES=$(jq -r '
+    DATA=$(actions_json "artifacts?name=$MANAGER_ARTIFACT&per_page=100&page=$PAGE")
+    CANDIDATES=$(jq -r --arg name "$MANAGER_ARTIFACT" --arg branch "$KSU_BRANCH" '
       [.artifacts[]
-       | select(.name == "Manager-release" and .expired == false)
-       | select(.workflow_run.head_branch == "main")
+       | select(.name == $name and .expired == false)
+       | select(.workflow_run.head_branch == $branch)
        | select(.workflow_run.repository_id == .workflow_run.head_repository_id)]
       | sort_by(.created_at, .id) | reverse[]
       | [.created_at, .workflow_run.id, .workflow_run.head_sha, .workflow_run.head_branch, .id]
@@ -272,8 +275,8 @@ if [ "$VARIANT" = "BakaSU" ]; then
     while IFS=$'\t' read -r CREATED MANAGER_BUILD_ID MANAGER_HEAD_SHA MANAGER_BRANCH ARTIFACT_ID; do
       [ -n "$ARTIFACT_ID" ] || continue
       RUN=$(actions_json "runs/$MANAGER_BUILD_ID") || continue
-      jq -e --arg sha "$MANAGER_HEAD_SHA" '
-        .path == ".github/workflows/build-manager.yml" and .head_branch == "main"
+      jq -e --arg sha "$MANAGER_HEAD_SHA" --arg branch "$KSU_BRANCH" --arg workflow "$MANAGER_WORKFLOW" '
+        .path == (".github/workflows/" + $workflow) and .head_branch == $branch
         and .head_sha == $sha and .conclusion == "success"
         and (.event == "push" or .event == "workflow_dispatch")' <<< "$RUN" >/dev/null || continue
       if download_manager_artifact "$ARTIFACT_ID"; then

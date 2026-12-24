@@ -89,10 +89,10 @@ on:
 jobs:
   get_ksu_manager:
     runs-on: ubuntu-24.04
-    continue-on-error: true
+    continue-on-error: ${{ inputs.ksu_variant != 'KernelSU' && inputs.ksu_variant != 'KernelSU-Next' }}
     outputs:
       # 输出1: KSU版本号
-      ksuVer: ${{ steps.get_version.outputs.kversion }}
+      ksuVer: ${{ steps.add_KSU.outputs.managerVer || steps.get_version.outputs.kversion }}
       # 输出2: SUSFS版本号
       susVer: ${{ steps.get_version.outputs.sversion }}
       # 输出3: Manager 实测版本号
@@ -115,8 +115,11 @@ jobs:
 
       - name: 获取 KSU & SUSFS 版本
         id: get_version
+        env:
+          VARIANT: ${{ inputs.ksu_variant }}
         run: |
-          if [ "${{ inputs.ksu_variant }}" == "SukiSU-Nova" ]; then
+          source scripts/ksu_variant.sh "$VARIANT"
+          if [ "$VARIANT" == "SukiSU-Nova" ]; then
             echo "This is the SukiSU-Nova variant"
             SUKISU_HDR=$(mktemp)
             SUKISU_BODY=$(mktemp)
@@ -133,20 +136,11 @@ jobs:
             KSU_VERSION=$((30000 + KSU_GIT_VERSION + 996))
             echo "SUKISU_MAIN_HEAD_SHA=$SUKISU_MAIN_HEAD_SHA" >> "$GITHUB_ENV"
             echo "SUKISU_MAIN_COMMIT_COUNT=$KSU_GIT_VERSION" >> "$GITHUB_ENV"
-          elif [ "${{ inputs.ksu_variant }}" == "BakaSU" ]; then
-            echo "This is the BakaSU variant"
-            git clone https://github.com/Baka-SU/BakaSU.git KernelSU
-            KSU_GIT_VERSION=$(git -C KernelSU rev-list --count HEAD)
-            KSU_VERSION=$((30700 + KSU_GIT_VERSION))
-          elif [ "${{ inputs.ksu_variant }}" == "FinaSU" ]; then
-            echo "This is the FinaSU variant"
-            git clone https://github.com/LyraVoid/FinaSU.git KernelSU
-            KSU_GIT_VERSION=$(git -C KernelSU rev-list --count HEAD)
-            # FinaSU 内核 Kbuild 与管理器 build.gradle.kts 均以 30000 + git 提交数计算版本
-            KSU_VERSION=$((30000 + KSU_GIT_VERSION))
           else
-            echo "Unknown variant"
-            exit 1
+            git clone --filter=blob:none --no-checkout --branch "$KSU_BRANCH" "$KSU_REPO_URL.git" KernelSU
+            KSU_GIT_VERSION=$(git -C KernelSU rev-list --count HEAD)
+            KSU_VERSION=$((30000 + KSU_GIT_VERSION))
+            if [ "$VARIANT" = BakaSU ]; then KSU_VERSION=$((KSU_VERSION + 700)); fi
           fi
           echo $KSU_VERSION
           echo "KSU_VERSION=$KSU_VERSION" >> $GITHUB_ENV
@@ -179,25 +173,21 @@ jobs:
             echo "MANAGER_SOURCE=ci"
           } >> "$GITHUB_ENV"
 
-          case "$VARIANT" in
-            SukiSU-Nova) REPO="shirkneko/SukiSU"; PREF="arm64-v8a" ;;
-            BakaSU)      REPO="Baka-SU/BakaSU";   PREF="arm64-v8a" ;;
-            FinaSU)      REPO="LyraVoid/FinaSU";  PREF="universal" ;;
-            *) echo "::error::未知变体"; exit 1 ;;
-          esac
+          source scripts/ksu_variant.sh "$VARIANT"
+          REPO="$KSU_REPO"
+          PREF="$MANAGER_ABI"
+          REPO_URL="$KSU_REPO_URL.git"
 
           # Forgejo 与 GitHub 的 Release 资产字段相同，只有 GitHub 请求携带凭据。
           HEADERS=()
           if [ "$VARIANT" = "SukiSU-Nova" ]; then
             API_BASE="https://git.nya.shirkneko.top:20003/api/v1/repos/$REPO"
-            REPO_URL="https://git.nya.shirkneko.top:20003/$REPO.git"
             LIST_QUERY="limit=40"
           elif [ "$CHANNEL_KIND" = "latest" ]; then
-            echo "最新通道：从 $REPO 的 build-manager.yml 获取管理器"
+            echo "最新通道：从 $REPO 的 $MANAGER_WORKFLOW 获取管理器"
             exit 0
           else
             API_BASE="https://api.github.com/repos/$REPO"
-            REPO_URL="https://github.com/$REPO.git"
             LIST_QUERY="per_page=40"
             HEADERS=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
           fi
@@ -207,7 +197,7 @@ jobs:
           }
 
           pick_manager() {
-            jq -r --arg channel "$CHANNEL_KIND" --arg pref "$PREF" '
+            jq -r --arg channel "$CHANNEL_KIND" --arg pref "$PREF" --arg prefix "$MANAGER_PREFIX" '
               [ (if type == "array" then .[] else . end)
                 | select(.draft == false)
                 | if $channel == "latest" then
@@ -219,6 +209,7 @@ jobs:
                 | . as $release
                 | [ .assets[]?
                     | select(.browser_download_url and (.name | test("\\.apk$"; "i")))
+                    | select($prefix == "" or (.name | startswith($prefix) and endswith("-release.apk")))
                     | select(.name | test("debug|spoofed|wear|armeabi|riscv|x86"; "i") | not) ]
                   | sort_by(if (.name | contains($pref)) then 0
                             elif (.name | contains("universal")) then 1 else 2 end)
@@ -284,7 +275,7 @@ jobs:
       # workflow stays below GitHub's per-step expression length limit.
       - name: 添加 KernelSU
         id: add_KSU
-        continue-on-error: true
+        continue-on-error: ${{ inputs.ksu_variant != 'KernelSU' && inputs.ksu_variant != 'KernelSU-Next' }}
         env:
           KSU_VARIANT: ${{ inputs.ksu_variant }}
           BUILD_CHANNEL: ${{ inputs.build_channel }}

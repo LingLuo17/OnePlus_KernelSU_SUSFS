@@ -1,15 +1,15 @@
-name: 'Build OnePlus Kernel with SukiSU-Nova/BakaSU/FinaSU'
-description: 'Build OnePlus GKI kernel with SukiSU-Nova/BakaSU/FinaSU and SUSFS'
+name: 'Build OnePlus Kernel'
+description: 'Build and package a OnePlus kernel with the selected KernelSU variant'
 
 inputs:
   op_config_json:
     description: 'JSON string containing full device config'
     required: true
   ksu_type:
-    description: 'Select SukiSU-Nova, BakaSU or FinaSU'
+    description: 'Select KernelSU, KernelSU-Next, SukiSU-Nova, BakaSU or FinaSU'
     required: true
   ksu_branch_or_hash:
-    description: 'KSU branch or commit hash (empty = auto-detect by ksu_type: SukiSU-Nova→builtin, BakaSU→main, FinaSU→master)'
+    description: 'KSU branch or commit hash (defaults to the branch for the selected variant)'
     required: false
     default: ""
   # Composite action inputs are strings, including flags passed by workflows.
@@ -22,7 +22,11 @@ inputs:
     required: false
     default: 'false'
   ksu_commit:
-    description: 'Align the kernel-side KSU version source with the latest officially uploaded manager build: BakaSU checks KernelSU out at this commit, SukiSU-Nova rewrites its builtin Makefile REPO_BRANCH to it (empty = follow the passed branch/HEAD)'
+    description: 'Source commit corresponding to the selected manager build'
+    required: false
+    default: ''
+  manager_version:
+    description: 'Version code of the selected official KernelSU or KernelSU-Next manager'
     required: false
     default: ''
   ksu_cert_size:
@@ -955,40 +959,36 @@ runs:
           # Determine SUSFS branch/commit to use
           SUSFS_INPUT="${{ inputs.susfs_commit_hash_or_branch }}"
           
-          # Default SUSFS branches for each kernel version
-          declare -A DEFAULT_SUSFS=(
-            ["android12-5.10"]="gki-android12-5.10"
-            ["android13-5.15"]="gki-android13-5.15"
-            ["android14-6.1"]="gki-android14-6.1"
-            ["android15-6.6"]="gki-android15-6.6"
-            ["android16-6.12"]="gki-android16-6.12"
-          )
-          
-          # Determine which SUSFS ref to use
-          KERNEL_KEY="${{ env.ANDROID_VER }}-${{ env.KERNEL_VER }}"
-          if [ -z "$SUSFS_INPUT" ]; then
-            # use kernel-specific default
-            SUSFS_BRANCH="${DEFAULT_SUSFS[$KERNEL_KEY]:-gki-android15-6.6}"
-            echo "ℹ️  Using default SUSFS branch for $KERNEL_KEY: $SUSFS_BRANCH"
-          else
-            # 40-char hash or branch/commit passed directly
-            SUSFS_BRANCH="$SUSFS_INPUT"
-            echo "🔧 Using resolved SUSFS ref: $SUSFS_BRANCH"
-          fi
+          SUSFS_BRANCH="${SUSFS_INPUT:-$SUSFS_KERNEL_BRANCH}"
+          SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu.git"
 
-          # config/config 自定义提交优先：custom=true 且对应分支填有 40 位 hash 时
+          # configs/config 自定义提交优先：custom=true 且对应分支填有 40 位 hash 时
           # 固定使用该提交（回退到稳定版本 / 规避上游兼容性问题）
           SUSFS_PINNED=""
           if [ -f "$GITHUB_WORKSPACE/scripts/custom_commit.sh" ] && \
              bash "$GITHUB_WORKSPACE/scripts/custom_commit.sh" enabled 2>/dev/null; then
-            SUSFS_PINNED="$(bash "$GITHUB_WORKSPACE/scripts/custom_commit.sh" get "$SUSFS_BRANCH" || true)"
+            SUSFS_PINNED="$(bash "$GITHUB_WORKSPACE/scripts/custom_commit.sh" get "$SUSFS_KERNEL_BRANCH")"
           fi
           if [ -n "$SUSFS_PINNED" ]; then
             SUSFS_BRANCH="$SUSFS_PINNED"
-            echo "📌 config/config: SUSFS pinned to $SUSFS_BRANCH"
+            echo "📌 configs/config: SUSFS pinned to $SUSFS_BRANCH"
           fi
         fi
         
+        extract_susfs_archive() {
+          local archive="$1" sha
+          mkdir -p "$SUSFS_FOLDER" || return 1
+          tar -I "pigz -p $(nproc 2>/dev/null || echo 4) -b 256" -x --record-size=1M \
+            -f "$archive" -C "$SUSFS_FOLDER" --strip-components=1 --no-same-owner || return 1
+
+          # Git archives store the commit in a PAX header and give files its timestamp.
+          # Running git log in the extracted tree would find the parent repository.
+          if sha=$(git get-tar-commit-id < <(gzip -dc "$archive") 2>/dev/null) && [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            SUSFS_COMMIT_SHA="$sha"
+            SUSFS_COMMIT_DATE=$(date -u -r "$SUSFS_FOLDER/kernel_patches/include/linux/susfs.h" '+%Y-%m-%d %H:%M:%S %z' 2>/dev/null || echo unknown)
+          fi
+        }
+
         retry_fetch_archive() {
           local url="$1"
           local branch="${2:-main}"
@@ -999,8 +999,6 @@ runs:
           local safe_branch=$(echo "$branch" | tr '/' '_')
           local archive_name="${repo_name}_${safe_branch}.tar.gz"
           local shm_path="/dev/shm/$archive_name"
-          
-          local nproc=$(nproc 2>/dev/null || echo 4)
           
           local aria_log_flags="--quiet --summary-interval=0"
           if [ "${{ inputs.debug }}" = "true" ]; then
@@ -1027,8 +1025,7 @@ runs:
               echo " Attempt $attempt/$max_attempts: High-speed fetch for $repo_name ($branch)"
               
               if aria2c -x16 -s16 -j16 -k1M --retry-wait=2 --max-tries=5 -d "/dev/shm" -o "$archive_name" --allow-overwrite=true "${aria2_headers[@]}" $aria_log_flags "$download_url"; then
-                  mkdir -p "$repo_name"
-                  if tar -I "pigz -p $nproc -b 256" -x --record-size=1M -f "$shm_path" -C "$repo_name" --strip-components=1 --no-same-owner; then
+                  if extract_susfs_archive "$shm_path"; then
                       echo "✅ Success: $repo_name synced"
                       rm -f "$shm_path"
                       return 0
@@ -1081,12 +1078,14 @@ runs:
 
         if [ "${{ env.OP_SUSFS }}" = true ]; then
           echo "Using SUSFS branch/commit: $SUSFS_BRANCH"
-          # config/config 锁定具体提交时改走定向 git 获取：GitLab 归档接口
+          SUSFS_COMMIT_SHA=unknown
+          SUSFS_COMMIT_DATE=unknown
+          # configs/config 锁定具体提交时改走定向 git 获取：GitLab 归档接口
           # （/-/archive/<ref>/）只接受分支/标签名，传 40 位 SHA 会返回 403，
           # 而 toolchain-cache 只有分支归档（susfs-<branch>.tar.gz），因此
           # 直接 fetch 该提交（--depth 1 浅取，体积与归档相当）。
           if [[ "$SUSFS_BRANCH" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "📌 Pinned SUSFS commit from config/config: $SUSFS_BRANCH"
+            echo "📌 Pinned SUSFS commit from configs/config: $SUSFS_BRANCH"
             rm -rf "$SUSFS_FOLDER"
             PIN_OK=false
             for ATTEMPT in 1 2 3; do
@@ -1094,7 +1093,7 @@ runs:
               rm -rf "$SUSFS_FOLDER"
               mkdir -p "$SUSFS_FOLDER"
               if git -C "$SUSFS_FOLDER" init -q . && \
-                 git -C "$SUSFS_FOLDER" remote add origin "https://gitlab.com/simonpunk/susfs4ksu.git" && \
+                 git -C "$SUSFS_FOLDER" remote add origin "$SUSFS_REPO" && \
                  git -C "$SUSFS_FOLDER" fetch -q --depth 1 origin "$SUSFS_BRANCH" && \
                  git -C "$SUSFS_FOLDER" checkout -q FETCH_HEAD; then
                 echo "✅ SUSFS pinned commit fetched: $SUSFS_BRANCH"
@@ -1105,9 +1104,11 @@ runs:
               sleep 5
             done
             if [ "$PIN_OK" != "true" ]; then
-              echo "::error::Failed to fetch pinned SUSFS commit $SUSFS_BRANCH from GitLab. Check that the hash in config/config exists on simonpunk/susfs4ksu."
+              echo "::error::Failed to fetch SUSFS commit $SUSFS_BRANCH from $SUSFS_REPO"
               exit 1
             fi
+            SUSFS_COMMIT_SHA=$(git -C "$SUSFS_FOLDER" rev-parse HEAD)
+            SUSFS_COMMIT_DATE=$(git -C "$SUSFS_FOLDER" log -1 --format=%cd --date=format:'%Y-%m-%d %H:%M:%S %z')
           else
           # 优先从本仓库 toolchain-cache 下载 SUSFS 归档（mirror 预缓存），
           # 避免全部矩阵 job 并发请求 GitLab 归档接口被限流；缓存缺失才回退 GitLab
@@ -1118,9 +1119,7 @@ runs:
           for ATTEMPT in 1 2 3; do
             if aria2c -x16 -s16 -k1M --retry-wait=5 --max-tries=10 --allow-overwrite=true \
                  -d "/dev/shm" -o "$SUSFS_ARCHIVE" "$SUSFS_CACHE_URL"; then
-              mkdir -p "$SUSFS_FOLDER"
-              if tar -I "pigz -p $(nproc 2>/dev/null || echo 4) -b 256" -x --record-size=1M \
-                   -f "/dev/shm/$SUSFS_ARCHIVE" -C "$SUSFS_FOLDER" --strip-components=1 --no-same-owner; then
+              if extract_susfs_archive "/dev/shm/$SUSFS_ARCHIVE"; then
                 echo "✅ SUSFS synced from toolchain-cache (aria2c)"
                 rm -f "/dev/shm/$SUSFS_ARCHIVE"
                 CACHE_OK=true
@@ -1136,9 +1135,7 @@ runs:
               echo "🔄 curl single-connection attempt $ATTEMPT/3..."
               if curl -sL --fail --retry 3 --connect-timeout 30 --max-time 300 \
                    -o "/dev/shm/$SUSFS_ARCHIVE" "$SUSFS_CACHE_URL"; then
-                mkdir -p "$SUSFS_FOLDER"
-                if tar -I "pigz -p $(nproc 2>/dev/null || echo 4) -b 256" -x --record-size=1M \
-                     -f "/dev/shm/$SUSFS_ARCHIVE" -C "$SUSFS_FOLDER" --strip-components=1 --no-same-owner; then
+                if extract_susfs_archive "/dev/shm/$SUSFS_ARCHIVE"; then
                   echo "✅ SUSFS synced from toolchain-cache (curl)"
                   rm -f "/dev/shm/$SUSFS_ARCHIVE"
                   CACHE_OK=true
@@ -1152,15 +1149,14 @@ runs:
           fi
           if [ "$CACHE_OK" != "true" ]; then
             echo "::warning::toolchain-cache SUSFS fetch failed, falling back to GitLab"
-            if ! retry_fetch_archive "https://gitlab.com/simonpunk/susfs4ksu.git" "$SUSFS_BRANCH"; then
+            if ! retry_fetch_archive "$SUSFS_REPO" "$SUSFS_BRANCH"; then
               echo "::error::Failed to fetch SUSFS archive after multiple attempts"
               exit 1
             fi
           fi
           fi
-          echo "SUSFS_COMMIT_SHA=$SUSFS_BRANCH" >> $GITHUB_ENV
-          SUSFS_COMMIT_DATE=$(git -C "$SUSFS_FOLDER" log -1 --format=%cd --date=format:'%Y-%m-%d %H:%M:%S %z' 2>/dev/null || echo "unknown")
-          echo "SUSFS_COMMIT_DATE=$SUSFS_COMMIT_DATE" >> $GITHUB_ENV
+          echo "SUSFS_COMMIT_SHA=$SUSFS_COMMIT_SHA" >> "$GITHUB_ENV"
+          echo "SUSFS_COMMIT_DATE=$SUSFS_COMMIT_DATE" >> "$GITHUB_ENV"
         fi
         echo "✅ Dependencies cloned"
         echo "::endgroup::"
@@ -1174,6 +1170,15 @@ runs:
         rm -f common/android/abi_gki_protected_exports_* || true
         sed -i 's/protected_modules = \[.*\]/protected_modules = []/' common/modules.bzl || true
         echo "::endgroup::"
+
+    - name: Add official KernelSU driver
+      if: ${{ inputs.ksu_type == 'KernelSU' || inputs.ksu_type == 'KernelSU-Next' }}
+      shell: bash
+      env:
+        KSU_VARIANT: ${{ inputs.ksu_type }}
+        MANAGER_KSU_COMMIT: ${{ inputs.ksu_commit }}
+        OFFICIAL_MANAGER_VERSION: ${{ inputs.manager_version }}
+      run: bash "$GITHUB_WORKSPACE/scripts/setup-official-ksu.sh"
 
     - name: Add SukiSU-Nova
       shell: bash
@@ -1744,11 +1749,18 @@ runs:
     - name: Apply SUSFS Patches
       shell: bash
       if: ${{ env.OP_SUSFS == 'true' }}
+      env:
+        KSU_VARIANT: ${{ inputs.ksu_type }}
       run: |
         set -euo pipefail
         echo "::group::Apply SUSFS patches"
         cd "$KERNEL_PLATFORM_FOLDER"
         echo "Applying SUSFS patches..."
+        case "$KSU_VARIANT" in
+          KernelSU|KernelSU-Next)
+            bash "$GITHUB_WORKSPACE/scripts/susfs_compat/apply_driver_susfs.sh"
+            ;;
+        esac
         cp "$SUSFS_FOLDER/kernel_patches/fs/"* "$COMMON_KERNEL_FOLDER/fs/"
         cp "$SUSFS_FOLDER/kernel_patches/include/linux/"* "$COMMON_KERNEL_FOLDER/include/linux/"
 
@@ -1864,7 +1876,7 @@ runs:
             echo "::error::请固定到 5b83330b 或之后的提交（master / 官方管理器对齐提交均满足），或关闭 SUSFS。"
             exit 1
           fi
-        else
+        elif [[ "$KSU_VARIANT" == SukiSU-Nova || "$KSU_VARIANT" == BakaSU ]]; then
           # SukiSU-Nova (builtin) / BakaSU (main) 内核代码已内置 SUSFS 集成 (config KSU_SUSFS)，
           # 无需再对 KSU 树打 10_enable_susfs_for_ksu.patch，仅保留内核侧 SUSFS 补丁。
           echo "SukiSU-Nova/BakaSU 使用内置 SUSFS 支持，跳过 KSU 树 SUSFS 补丁"
@@ -3065,6 +3077,18 @@ runs:
 
         make LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" O="$OUT" olddefconfig
 
+        # Kbuild decides whether to include preinit when parsing the driver.
+        # Prepare its UAPI headers before Image even with a warm or disabled cache.
+        if [[ "${{ inputs.ksu_type }}" == KernelSU || "${{ inputs.ksu_type }}" == KernelSU-Next ]]; then
+          for option in KSU KSU_SUSFS; do
+            grep -qx "CONFIG_${option}=y" "$OUT/.config" || { echo "::error::CONFIG_$option is not enabled"; exit 1; }
+          done
+          if [ -f "$KSU_FOLDER/kernel/preinit/runner/runner.c" ]; then
+            make -j"$(nproc)" LD="$COMMON_KERNEL_FOLDER/ld-wrapper" HOSTLD="$COMMON_KERNEL_FOLDER/ld-wrapper" O="$OUT" headers
+            test -s "$OUT/usr/include/linux/unistd.h"
+          fi
+        fi
+
         # ── 开机必需配置守卫 ─────────────────────────────────────────────────────
         # 只有 DEVTMPFS 是真正致命的：缺失会让 ueventd 建不出设备节点，
         # first-stage mount 失败卡第一屏。在编译前直接失败，比刷成砖再排查便宜。
@@ -3477,13 +3501,8 @@ runs:
           echo "Kernel Uname: ${{ env.KERNEL_UNAME }}"
           echo "Build User: ${{ env.BUILD_USER }}"
           echo "Build Host: ${{ env.BUILD_HOST }}"
-          if [ "${{ inputs.ksu_type }}" = "BakaSU" ]; then
-            echo "BakaSU Version: ${KSUVER:-unknown}"
-            echo "BakaSU commit SHA: ${KSU_SHA:-unknown}"
-          else
-            echo "SukiSU-Nova Version: ${KSUVER:-unknown}"
-            echo "SukiSU-Nova commit SHA: ${KSU_SHA:-unknown}"
-          fi
+          echo "${{ inputs.ksu_type }} Version: ${KSUVER:-unknown}"
+          echo "${{ inputs.ksu_type }} commit SHA: $KSU_SHA"
           if [ "${{ env.OP_SUSFS }}" = true ]; then
             echo "SUSFS Version: ${SUSVER:-unknown}"
             echo "SUSFS commit SHA: $SUSFS_SHA"
@@ -3577,6 +3596,7 @@ runs:
           echo "编译尝试次数: ${BUILD_ATTEMPTS:-0}"
           echo "最终退出码: ${BUILD_EXIT_CODE:-unknown}"
           echo "KSU 提交日期: ${KSU_COMMIT_DATE:-unknown}"
+          echo "SUSFS 提交: ${SUSFS_COMMIT_SHA:-未启用}"
           echo "SUSFS 提交日期: ${SUSFS_COMMIT_DATE:-未启用}"
           echo "编译器: ${{ env.CLANG_VERSION }}"
           echo "优化级别: ${{ inputs.optimize_level }}"

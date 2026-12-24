@@ -35,10 +35,12 @@ on:
         required: true
         type: choice
         options:
+          - KernelSU
+          - KernelSU-Next
           - SukiSU-Nova
           - BakaSU
           - FinaSU
-        default: FinaSU
+        default: KernelSU
       build_channel:
         description: '构建管理器通道'
         required: false
@@ -115,6 +117,7 @@ jobs:
       susfs_hash_android15_6_6:  ${{ steps.set-matrix.outputs.susfs_hash_android15_6_6 }}
       susfs_hash_android16_6_12: ${{ steps.set-matrix.outputs.susfs_hash_android16_6_12 }}
       ksu_resolved_hash:    ${{ steps.set-matrix.outputs.ksu_resolved_hash }}
+      ksu_repo_url: ${{ steps.set-matrix.outputs.ksu_repo_url }}
       ksu_options_normalized: ${{ steps.set-matrix.outputs.ksu_options_normalized }}
       susfs_base_version: ${{ steps.set-matrix.outputs.susfs_base_version }}
     env:
@@ -125,7 +128,6 @@ jobs:
         with:
           sparse-checkout: |
             configs/
-            config/
             scripts/
           sparse-checkout-cone-mode: false
 
@@ -138,22 +140,9 @@ jobs:
           
           input="${{ github.event.inputs.op_model }}"
           ksu_variant="${{ github.event.inputs.ksu_variant }}"
-          # 固定默认分支：SukiSU-Nova→builtin（内置 SUSFS）、BakaSU→main
-          case "$ksu_variant" in
-            SukiSU-Nova)
-              ksu_hash="builtin"
-              ;;
-            BakaSU)
-              ksu_hash="main"
-              ;;
-            FinaSU)
-              ksu_hash="master"
-              ;;
-            *)
-              echo "::error::Unsupported KernelSU variant: $ksu_variant (supported: SukiSU-Nova, BakaSU, FinaSU)"
-              exit 1
-              ;;
-          esac
+          source scripts/ksu_variant.sh "$ksu_variant"
+          ksu_hash="$KSU_BRANCH"
+          echo "ksu_repo_url=$KSU_REPO_URL" >> "$GITHUB_OUTPUT"
 
           ksu_options_normalized=$(jq -nc --arg type "$ksu_variant" --arg hash "$ksu_hash" '[{"type":$type,"hash":$hash}]')
           
@@ -240,9 +229,7 @@ jobs:
           ksu_type=$(echo "$ksu_options_normalized" | jq -r '.[0].type')
           ksu_ref=$(echo "$ksu_options_normalized" | jq -r '.[0].hash')
           
-          # SukiSU 已迁至 nya（Forgejo），ref 用 git ls-remote 解析；
-          # BakaSU/FinaSU 仍在 GitHub，沿用 GraphQL 校验。
-          SUKISU_REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
+          # SukiSU 使用 Forgejo，其余变体使用 GitHub GraphQL。
           HEAD_REF="refs/heads/${ksu_ref}"
           TAG_REF="refs/tags/${ksu_ref}"
 
@@ -253,7 +240,7 @@ jobs:
             else
               for ATTEMPT in 1 2 3; do
                 # 优先级：分支 > 解引用后的标签（附注标签）> 标签本身
-                REFS=$(git ls-remote "$SUKISU_REPO_URL" "$HEAD_REF" "${TAG_REF}^{}" "$TAG_REF" 2>/dev/null || true)
+                REFS=$(git ls-remote "$KSU_REPO_URL.git" "$HEAD_REF" "${TAG_REF}^{}" "$TAG_REF" 2>/dev/null || true)
                 resolved_sha=$(printf '%s\n' "$REFS" | awk -v h="$HEAD_REF" -v p="${TAG_REF}^{}" -v t="$TAG_REF" '
                   $2 == h && !hb { hb = $1 }
                   $2 == p && !pt { pt = $1 }
@@ -270,16 +257,8 @@ jobs:
               exit 1
             fi
           else
-            if [ "$ksu_type" == "BakaSU" ]; then
-              KSU_REPO_OWNER="Baka-SU"
-              KSU_REPO_NAME="BakaSU"
-            elif [ "$ksu_type" == "FinaSU" ]; then
-              KSU_REPO_OWNER="LyraVoid"
-              KSU_REPO_NAME="FinaSU"
-            else
-              echo "::error::Unsupported KernelSU variant: $ksu_type"
-              exit 1
-            fi
+            KSU_REPO_OWNER="${KSU_REPO%/*}"
+            KSU_REPO_NAME="${KSU_REPO#*/}"
 
             QUERY='query($owner: String!, $name: String!, $headRef: String!, $tagRef: String!, $objRef: String!) {
               repository(owner: $owner, name: $name) {
@@ -357,16 +336,8 @@ jobs:
           # SUSFS hash fetch
           GITLAB_PROJECT_PATH="simonpunk/susfs4ksu"
           
-          declare -A default_branches=(
-            ["android12-5.10"]="gki-android12-5.10"
-            ["android13-5.15"]="gki-android13-5.15"
-            ["android14-6.1"]="gki-android14-6.1"
-            ["android15-6.6"]="gki-android15-6.6"
-            ["android16-6.12"]="gki-android16-6.12"
-          )
-
           # 与自定义构建一致：固定使用 susfs4ksu 对应 GKI 分支的最新提交
-          # （config/config 锁定具体提交时改用锁定的 hash）
+          # （configs/config 锁定具体提交时改用锁定的 hash）
           mapfile -t active_keys < <(
             echo "$merged_matrix" \
               | jq -r '.[] | select(.susfs == true) | "\(.android_version)-\(.kernel_version)"' \
@@ -375,24 +346,24 @@ jobs:
 
           echo "🔍 Resolving SUSFS hashes for: ${active_keys[*]:-none}"
 
-          # config/config 自定义提交：custom=true 时按 GKI 分支名读取锁定 hash
+          # configs/config 自定义提交：custom=true 时按 GKI 分支名读取锁定 hash
           CUSTOM_COMMIT_ENABLED=false
           if [ -f "scripts/custom_commit.sh" ] && bash scripts/custom_commit.sh enabled 2>/dev/null; then
             CUSTOM_COMMIT_ENABLED=true
-            echo "📌 config/config detected: custom=true (pinned commits take priority)"
+            echo "📌 configs/config detected: custom=true (pinned commits take priority)"
           fi
 
           declare -A susfs_hashes
           declare -A susfs_versions_per_key
 
           for key in "${active_keys[@]}"; do
-            user_val="${default_branches[$key]}"
+            user_val="gki-$key"
 
             # 锁定提交优先：跳过分支解析，直接使用 config 中的 hash
             if [ "$CUSTOM_COMMIT_ENABLED" = "true" ]; then
-              pinned="$(bash scripts/custom_commit.sh get "$user_val" || true)"
+              pinned="$(bash scripts/custom_commit.sh get "$user_val")"
               if [ -n "$pinned" ]; then
-                echo "  📌 $key pinned to $pinned (config/config)"
+                echo "  📌 $key pinned to $pinned (configs/config)"
                 user_val="$pinned"
               fi
             fi
@@ -667,6 +638,7 @@ jobs:
     if: |
       !cancelled() &&
       needs.set-op-model.result == 'success' &&
+      (needs.get-manager.result == 'success' || (inputs.ksu_variant != 'KernelSU' && inputs.ksu_variant != 'KernelSU-Next')) &&
       (needs.mirror_toolchain.result == 'success' || needs.mirror_toolchain.result == 'skipped')
     # 钉在 24.04：ZyC / Android 预编译工具链依赖旧 glibc 与 libxml2.so.2，
     # ubuntu-latest 滚到 26.04 后这些二进制在 kconfig 阶段即失败。
@@ -857,14 +829,11 @@ jobs:
           ksu_branch_or_hash: ${{ matrix.ksu_resolved_hash }}
           use_rekernel: ${{ inputs.use_rekernel }}
           use_nomount: ${{ inputs.use_nomount || false }}
-          # BakaSU/FinaSU：内核侧检出到官方最新上传 Manager 构建的同一提交（空=跟随 ksu_branch_or_hash）
           ksu_commit: ${{ needs.get-manager.outputs.ksuCommit }}
+          manager_version: ${{ needs.get-manager.outputs.managerVer }}
           # FinaSU：管理器签名证书（内核第二信任槽对齐用，空=构建时回退 Release APK 提取）
           ksu_cert_size: ${{ needs.get-manager.outputs.managerCertSize }}
           ksu_cert_hash: ${{ needs.get-manager.outputs.managerCertHash }}
-          # SUSFS 不传解析的 commit SHA：action 会用默认 gki-androidXX-Y.Y 分支
-          # （分支头=最新），命中 toolchain-cache 的 susfs-<branch>.tar.gz 归档；
-          # 传 SHA 会使缓存 URL 变成 susfs-<40位SHA>.tar.gz 而永远 404
           optimize_level: ${{ inputs.optimize_level }}
           mlgo: ${{ inputs.mlgo }}
           build_timestamp: ${{ inputs.build_timestamp }}
@@ -1209,32 +1178,12 @@ jobs:
           }
           ksu_display=$(ksu_display_value "$ksu_ref" "$ksu_resolved_hash")
 
-          case "$ksu_type" in
-            SukiSU-Nova) KSU_REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU" ;;
-            FinaSU) KSU_REPO_URL="https://github.com/LyraVoid/FinaSU" ;;
-            *)      KSU_REPO_URL="https://github.com/Baka-SU/BakaSU" ;;
-          esac
-
-          # 内核侧已对齐官方最新上传构建提交时，展示该提交而非分支
-          # （BakaSU：内核侧直接检出该提交；SukiSU-Nova：builtin 检出的版本来源改写为该提交）
+          # 发布说明展示选定变体及管理器实际使用的提交。
+          KSU_REPO_URL="${{ needs.set-op-model.outputs.ksu_repo_url }}"
           RK_KSU_COMMIT="${{ needs.get-manager.outputs.ksuCommit }}"
-          KSU_BRANCH="${{ needs.get-manager.outputs.ksuBranch }}"
           if [[ "$RK_KSU_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
             ksu_display="${RK_KSU_COMMIT:0:7}"
-            case "$ksu_type" in
-              SukiSU-Nova)
-                KSU_REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU/commit/$RK_KSU_COMMIT"
-                ksu_ref="builtin @ ${RK_KSU_COMMIT:0:8}"
-                ;;
-              FinaSU)
-                KSU_REPO_URL="https://github.com/LyraVoid/FinaSU/commit/$RK_KSU_COMMIT"
-                ksu_ref="${KSU_BRANCH:-master} @ ${RK_KSU_COMMIT:0:8}"
-                ;;
-              *)
-                KSU_REPO_URL="https://github.com/Baka-SU/BakaSU/commit/$RK_KSU_COMMIT"
-                ksu_ref="main @ ${RK_KSU_COMMIT:0:8}"
-                ;;
-            esac
+            KSU_REPO_URL="$KSU_REPO_URL/commit/$RK_KSU_COMMIT"
           fi
 
           # Build scope display: android12-5.10 -> Android 12 / 5.10
