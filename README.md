@@ -18,7 +18,7 @@
 This repository builds **OnePlus device kernels** with GitHub Actions, integrating KernelSU / KernelSU-Next / SukiSU-Nova / BakaSU / FinaSU and the SUSFS kernel-level hiding solution, plus practical patches such as BBG and network enhancements.
 
 - The build workflows are adapted from [WildKernels/OnePlus_KernelSU_SUSFS](https://github.com/WildKernels/OnePlus_KernelSU_SUSFS)
-- Supported devices: **Android 15 / Android 16 (ColorOS)** OnePlus devices, covering GKI `5.10 / 5.15 / 6.1 / 6.6 / 6.12`
+- Supported devices: OnePlus devices running **ColorOS15 / ColorOS16**, covering GKI `5.10 / 5.15 / 6.1 / 6.6 / 6.12`
 - Flashing rule: ***It can be flashed as long as the kernel version matches.***
 - All the Kernels are built on <a href="https://github.com/OnePlusOSS/">OnePlus Official Source</a> and are expected to work only on Stock roms!!!.
 
@@ -26,7 +26,7 @@ This repository builds **OnePlus device kernels** with GitHub Actions, integrati
 
 | Workflow | Purpose | Notes |
 |:---|:---|:---|
-| `build-kernel-release.yml` | Batch build & optional release | Select `A15+16` / `A15` / `A16` or a GKI filter |
+| `build-kernel-release.yml` | Batch build & optional release | Select `ColorOS15+16` / `ColorOS15` / `ColorOS16` or a GKI filter |
 | `oneplus-custom.yml` | Custom single-device build | 158 device versions, custom kernel version name & build time |
 
 ## ✨ Features
@@ -58,7 +58,7 @@ This repository builds **OnePlus device kernels** with GitHub Actions, integrati
    - `OnePlus Custom Kernel Build` — build one selected device and kernel sub-version.
 3. Click **Run workflow** and fill in the parameters as needed:
    - Batch build options: `release_type` / `op_model`
-   - Single-device options: `op_model_a15` / `op_model_a16` / `custom_version` / `build_timestamp`
+   - Single-device options: `op_model_c15` / `op_model_c16` / `custom_version` / `build_timestamp`
    - `ksu_variant`: KernelSU variant (KernelSU / KernelSU-Next / SukiSU-Nova / BakaSU / FinaSU)
    - `build_channel`: Manager channel
      - `正式 (Release)` builds AK3 with the stable manager.
@@ -142,7 +142,7 @@ A commit is a hash string representing the state of a repository at a specific p
 本仓库通过 GitHub Actions 自动编译 **一加设备内核**，集成 KernelSU / KernelSU-Next / SukiSU-Nova / BakaSU / FinaSU 与 SUSFS 内核级隐藏方案，并附带 BBG 基带保护、网络增强等实用补丁。
 
 - 构建工作流修改自 [WildKernels/OnePlus_KernelSU_SUSFS](https://github.com/WildKernels/OnePlus_KernelSU_SUSFS)
-- 支持设备：**Android 15 / Android 16（ColorOS）** 一加设备，覆盖 GKI `5.10 / 5.15 / 6.1 / 6.6 / 6.12`
+- 支持设备：运行 **ColorOS15 / ColorOS16** 的一加设备，覆盖 GKI `5.10 / 5.15 / 6.1 / 6.6 / 6.12`
 - 刷入规则：***只要内核版本匹配即可刷入***
 - 所有内核均基于 <a href="https://github.com/OnePlusOSS/">OnePlus 官方源码</a> 构建，并且仅预期适用于官方原厂 ROM！！！
 
@@ -150,7 +150,7 @@ A commit is a hash string representing the state of a repository at a specific p
 
 | 工作流 | 用途 | 说明 |
 |:---|:---|:---|
-| `build-kernel-release.yml` | 批量构建 & 可选发布 | 选择 `A15+16` / `A15` / `A16` 或 GKI 过滤 |
+| `build-kernel-release.yml` | 批量构建 & 可选发布 | 选择 `ColorOS15+16` / `ColorOS15` / `ColorOS16` 或 GKI 过滤 |
 | `oneplus-custom.yml` | 自定义单设备构建 | 158 个设备版本、自定义内核版本名与构建时间 |
 
 ## ✨ 功能特性
@@ -182,7 +182,7 @@ A commit is a hash string representing the state of a repository at a specific p
    - `OnePlus Custom Kernel Build` —— 选择单台设备和内核子版本构建。
 3. 点击 **Run workflow（运行工作流）**，并根据需要填写参数：
    - 批量构建选项：`release_type` / `op_model`
-   - 单机构建选项：`op_model_a15` / `op_model_a16` / `custom_version` / `build_timestamp`
+   - 单机构建选项：`op_model_c15` / `op_model_c16` / `custom_version` / `build_timestamp`
    - `ksu_variant`：KernelSU 变体（KernelSU / KernelSU-Next / SukiSU-Nova / BakaSU / FinaSU）
    - `build_channel`：管理器通道
      - `正式 (Release)` 使用稳定版管理器构建 AK3。

@@ -232,8 +232,8 @@ runs:
         
         if [[ -z "$os_version" ]]; then
           errors+=("Input 'os_version' cannot be empty")
-        elif [[ ! "$os_version" =~ ^A ]]; then
-          errors+=("Input 'os_version' does not start with 'A'. Got: '$os_version'")
+        elif [[ ! "$os_version" =~ ^C1[56]$ ]]; then
+          errors+=("Input 'os_version' must be C15 or C16. Got: '$os_version'")
         fi
         
         if [[ -z "$hmbird" ]]; then
@@ -486,6 +486,9 @@ runs:
         [ -n "$ver" ] && flat="$flat-$ver"
         MODEL_FLAT="$flat"
         echo "MODEL_FLAT=$MODEL_FLAT" >> "$GITHUB_ENV"
+
+        # External patches and prebuilt modules use the original A-prefixed filenames.
+        echo "PATCH_OS_VERSION=A${OP_OS_VERSION#C}" >> "$GITHUB_ENV"
 
         DEBUG_ZIP_NAME="debug_${MODEL_FLAT}_${OP_OS_VERSION}.zip"
         echo "DEBUG_ZIP_NAME=$DEBUG_ZIP_NAME" >> "$GITHUB_ENV"
@@ -2118,15 +2121,15 @@ runs:
             *)
               FENGCHI_DIR="$KERNEL_PATCHES_FOLDER/oneplus/hmbird" ;;
           esac
-          dos2unix "$FENGCHI_DIR/fengchi_${HMBIRD_MODEL}_${OP_OS_VERSION}.patch"
+          dos2unix "$FENGCHI_DIR/fengchi_${HMBIRD_MODEL}_${PATCH_OS_VERSION}.patch"
           # 6.6.89 等较新的一加源码在 task_struct 多插了一个 dmabuf_info KABI 槽，
           # fengchi 补丁里 sched.h 的 hunk 上下文随之失配：hunk 被丢弃生成 .rej，
           # set -e 让本步骤在编译前就退出（编译尝试次数 0）。这里按实际布局重写
           # 该 hunk，保留厂商的 dmabuf_info 槽；布局一致的机型自动跳过。
           bash "$GITHUB_WORKSPACE/scripts/oneplus_compat/fix_hmbird_patch_drift.sh" \
             "$COMMON_KERNEL_FOLDER" \
-            "$FENGCHI_DIR/fengchi_${HMBIRD_MODEL}_${OP_OS_VERSION}.patch"
-          patch -p1 -F 3 < "$FENGCHI_DIR/fengchi_${HMBIRD_MODEL}_${OP_OS_VERSION}.patch"
+            "$FENGCHI_DIR/fengchi_${HMBIRD_MODEL}_${PATCH_OS_VERSION}.patch"
+          patch -p1 -F 3 < "$FENGCHI_DIR/fengchi_${HMBIRD_MODEL}_${PATCH_OS_VERSION}.patch"
           dos2unix "$KERNEL_PATCHES_FOLDER/oneplus/hmbird/overwriter.patch"
           patch -p1 -F 3 < "$KERNEL_PATCHES_FOLDER/oneplus/hmbird/overwriter.patch"
           chmod +x ./drivers/of/overwriter/overwrite_configs/convert_configs.sh
@@ -2153,10 +2156,10 @@ runs:
         
         # Define suffixes in order of priority (1 to 7)
         suffixes=(
-          "_${OP_MODEL}_${OP_OS_VERSION}_${KERNEL_FULL_VER}.ko"
-          "_${SOC}_${OP_OS_VERSION}_${KERNEL_FULL_VER}.ko"
-          "_${OP_MODEL}_${OP_OS_VERSION}.ko"
-          "_${SOC}_${OP_OS_VERSION}.ko"
+          "_${OP_MODEL}_${PATCH_OS_VERSION}_${KERNEL_FULL_VER}.ko"
+          "_${SOC}_${PATCH_OS_VERSION}_${KERNEL_FULL_VER}.ko"
+          "_${OP_MODEL}_${PATCH_OS_VERSION}.ko"
+          "_${SOC}_${PATCH_OS_VERSION}.ko"
           "_${OP_MODEL}.ko"
           "_${SOC}.ko"
           "_${KERNEL_FULL_VER}.ko"
@@ -2356,7 +2359,7 @@ runs:
           OP10r|OP-ACE-2-5.10.209|OP-ACE-2V-5.10.209|OP-PAD-MT6983-5.10.209|\
           OP10pro-5.10.209|OP10t-5.10.209|OP-ACE-5.10.209|OP11r-5.10.209|\
           OP-NORD-3-5.10.209|OP-ACE-RACE-5.10.209)
-            if [[ "$OP_OS_VERSION" == "A15" ]]; then
+            if [[ "$OP_OS_VERSION" == "C15" ]]; then
               NTSYNC_PATCH="$NTSYNC_FOLDER/ntsync_compat_android12-5.10_A14.patch"
             fi
             ;;
@@ -2366,12 +2369,12 @@ runs:
             echo "::error::NTSync compat patch not found for ${OP_MODEL}: $(basename $NTSYNC_PATCH)"
             exit 1
           fi
-        elif [ -f "$NTSYNC_FOLDER/ntsync_compat_${GKI_KEY}_${OP_OS_VERSION}.patch" ]; then
-          NTSYNC_PATCH="$NTSYNC_FOLDER/ntsync_compat_${GKI_KEY}_${OP_OS_VERSION}.patch"
+        elif [ -f "$NTSYNC_FOLDER/ntsync_compat_${GKI_KEY}_${PATCH_OS_VERSION}.patch" ]; then
+          NTSYNC_PATCH="$NTSYNC_FOLDER/ntsync_compat_${GKI_KEY}_${PATCH_OS_VERSION}.patch"
         elif [ -f "$NTSYNC_FOLDER/ntsync_compat_${GKI_KEY}.patch" ]; then
           NTSYNC_PATCH="$NTSYNC_FOLDER/ntsync_compat_${GKI_KEY}.patch"
         else
-          echo "::error::NTSync patch not found for ${GKI_KEY} (Model: ${OP_MODEL}, Android Version: ${OP_OS_VERSION})"
+          echo "::error::NTSync patch not found for ${GKI_KEY} (Model: ${OP_MODEL}, ColorOS version: ${OP_OS_VERSION})"
           exit 1
         fi
         
@@ -3471,7 +3474,7 @@ runs:
         else
           ZIP_MODEL="$MODEL_FLAT"
         fi
-        ZIP_NAME="${{ inputs.ksu_type }}-${KSUVER:-unknown}-${ZIP_MODEL}-${ZIP_KERNEL_VER}-${OP_OS_VERSION}-AnyKernel3.zip"
+        ZIP_NAME="${{ inputs.ksu_type }}-${KSUVER:-unknown}-${ZIP_MODEL}-${ZIP_KERNEL_VER}-ColorOS${OP_OS_VERSION#C}-AnyKernel3.zip"
         mkdir -p "$ARTIFACTS_FOLDER"
         echo "kernel_release=$KERNEL_RELEASE" >> "$GITHUB_OUTPUT"
         
@@ -3514,7 +3517,7 @@ runs:
         
         {
           echo "Model: ${{ env.OP_MODEL }}"
-          echo "OS Version: ${{ env.OP_OS_VERSION }}"
+          echo "OS Version: ColorOS${OP_OS_VERSION#C}"
           echo "Android: ${{ env.ANDROID_VER }}"
           echo "Kernel base: ${{ env.KERNEL_VER }}"
           echo "Kernel full: ${{ env.KERNEL_FULL_VER }}"

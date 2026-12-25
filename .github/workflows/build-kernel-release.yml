@@ -21,15 +21,15 @@ on:
         required: true
         type: choice
         options:
-          - A15+16
-          - A15
-          - A16
+          - ColorOS15+16
+          - ColorOS15
+          - ColorOS16
           - android16-6.12
           - android15-6.6
           - android14-6.1
           - android13-5.15
           - android12-5.10
-        default: A15+16
+        default: ColorOS15+16
       ksu_variant:
         description: 'KernelSU 变体'
         required: true
@@ -164,24 +164,24 @@ jobs:
           jq_filter="."
           
           case "$input" in
-            A15+16)
-              jq_filter="map(select(.os_version == \"A15\" or .os_version == \"A16\"))"
+            ColorOS15+16|C15+16)
+              jq_filter="map(select(.os_version == \"C15\" or .os_version == \"C16\"))"
               ;;
-            A15)
-              jq_filter="map(select(.os_version == \"A15\"))"
+            ColorOS15|C15)
+              jq_filter="map(select(.os_version == \"C15\"))"
               ;;
-            A16)
-              jq_filter="map(select(.os_version == \"A16\"))"
+            ColorOS16|C16)
+              jq_filter="map(select(.os_version == \"C16\"))"
               ;;
             android*-*.*)
               # Extract android version and kernel version
               IFS='-' read -r av kv <<< "$input"
               
-              # Build android*-* only for A15 and A16
-              jq_filter="map(select(.os_version == \"A15\" or .os_version == \"A16\")) | map(select(.android_version == \"$av\" and .kernel_version == \"$kv\"))"
+              # Build android*-* only for C15 and C16
+              jq_filter="map(select(.os_version == \"C15\" or .os_version == \"C16\")) | map(select(.android_version == \"$av\" and .kernel_version == \"$kv\"))"
               
               echo "ℹ️  Android-Kernel filter applied: $av-$kv"
-              echo "   Restricted to: A15 and A16 only"
+              echo "   Restricted to: ColorOS15 and ColorOS16 only"
               ;;
             *)
               echo "::warning::Unknown input '$input'. Using empty filter."
@@ -194,7 +194,7 @@ jobs:
           
           filtered=$(echo "$filtered" | jq '
             sort_by(
-              (.os_version | gsub("A"; "") | tonumber) * -1,
+              (.os_version | sub("^C"; "") | tonumber) * -1,
               .model
             )
           ')
@@ -464,17 +464,17 @@ jobs:
           
           # Inject susfs_resolved_hash into each device in the matrix
           susfs_hashes_json=$(jq -n \
-            --arg a12 "${susfs_hashes[android12-5.10]:-unknown}" \
-            --arg a13 "${susfs_hashes[android13-5.15]:-unknown}" \
-            --arg a14 "${susfs_hashes[android14-6.1]:-unknown}" \
-            --arg a15 "${susfs_hashes[android15-6.6]:-unknown}" \
-            --arg a16 "${susfs_hashes[android16-6.12]:-unknown}" \
+            --arg android12 "${susfs_hashes[android12-5.10]:-unknown}" \
+            --arg android13 "${susfs_hashes[android13-5.15]:-unknown}" \
+            --arg android14 "${susfs_hashes[android14-6.1]:-unknown}" \
+            --arg android15 "${susfs_hashes[android15-6.6]:-unknown}" \
+            --arg android16 "${susfs_hashes[android16-6.12]:-unknown}" \
             '{
-              "android12-5.10": $a12,
-              "android13-5.15": $a13,
-              "android14-6.1":  $a14,
-              "android15-6.6":  $a15,
-              "android16-6.12": $a16
+              "android12-5.10": $android12,
+              "android13-5.15": $android13,
+              "android14-6.1":  $android14,
+              "android15-6.6":  $android15,
+              "android16-6.12": $android16
             }')
           
           echo "$susfs_hashes_json" > susfs_lookup_temp.json
@@ -489,7 +489,7 @@ jobs:
           
           merged_matrix=$(echo "$merged_matrix" | jq '
             sort_by(
-              (.os_version | gsub("A"; "") | tonumber? // 0) * -1,
+              (.os_version | sub("^C"; "") | tonumber? // 0) * -1,
               .model
             )
           ')
@@ -566,11 +566,14 @@ jobs:
             OP15r) flat="OnePlus-15R" ;;
             *) flat="$dev" ;;
           esac
-            [ -n "$ver" ] && flat="$flat · v$ver"
+            [ -n "$ver" ] && flat="$flat-$ver"
             display_map=$(echo "$display_map" | jq --arg k "$stem" --arg v "$flat" '. + {($k): $v}')
           done < <(jq -r '.[].model' <<< "$merged_matrix" | sort -u)
 
-          merged_matrix=$(echo "$merged_matrix" | jq --argjson m "$display_map" 'map(.model_display = ($m[.model] // .model))')
+          merged_matrix=$(echo "$merged_matrix" | jq --argjson m "$display_map" '
+            map(.model_display = ($m[.model] // .model)
+                | .os_display = (.os_version | sub("^C"; "ColorOS")))
+          ')
 
           echo "$merged_matrix" > final_matrix_temp.json
           
@@ -633,7 +636,7 @@ jobs:
           if-no-files-found: warn
 
   build:
-    name: ${{ matrix.model_display }} · ${{ matrix.os_version }} · ${{ matrix.ksu_type }}
+    name: ${{ matrix.model_display }}-${{ matrix.os_display }}-${{ matrix.ksu_type }}
     needs: [set-op-model, mirror_toolchain, prepare_ccache, get-manager]
     if: |
       !cancelled() &&
@@ -848,7 +851,7 @@ jobs:
           echo "::group::Build Statistics"
           
           echo "Device: ${{ matrix.model_display }}"
-          echo "OS Version: ${{ matrix.os_version }}"
+          echo "OS Version: ${{ matrix.os_display }}"
           echo "Kernel: ${{ matrix.android_version }}-${{ matrix.kernel_version }}"
           if [ "${{ matrix.susfs }}" = true ]; then
             echo "SUSFS Hash: ${{ matrix.susfs_resolved_hash }}"
