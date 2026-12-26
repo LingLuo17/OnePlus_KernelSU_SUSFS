@@ -1466,6 +1466,13 @@ runs:
         # 的版本 CRC，-g0 导致 "dwarf_get_units failed: no debugging information"。
         # 仅在内核启用 GENDWARFKSYMS 时把 -g0 换回 -g，其余 strip 优化保持不变。
         CFLAGS_MK="$KSU_FOLDER/kernel/kbuild-config/cflags.mk"
+        # SukiSU's C23 prelude renames the kernel bool typedef. Inherit the
+        # 6.18 kernel's GNU11 mode so DWARF and BTF use the same types throughout.
+        if [[ "$KERNEL_VER" == 6.18 && -f "$CFLAGS_MK" ]]; then
+          sed -i '/^CFLAGS_core\/init\.o .*cc-option, *-std=gnu[0-9a-z]*)$/d' "$CFLAGS_MK"
+          echo "SukiSU core/init.o inherits the kernel C standard"
+        fi
+
         if [ -f "$CFLAGS_MK" ] \
            && grep -q '^CONFIG_GENDWARFKSYMS=y' "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
            && grep -q -- '-g0 -fno-unwind-tables' "$CFLAGS_MK"; then
