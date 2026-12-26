@@ -23,3 +23,5 @@ gki-android13-5.15=
 gki-android14-6.1=
 gki-android15-6.6=
 gki-android16-6.12=
+# Android 17: https://github.com/LingLuo17/susfs4ksu
+gki-android17-6.18=

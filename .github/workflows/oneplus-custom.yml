@@ -179,6 +179,14 @@ on:
           - "OnePlus-15-6.12.58"
           - "OnePlus-15T-6.12.38"
           - "OnePlus-15R-6.12.38"
+      op_model_c17:
+        description: '选择要构建的设备'
+        required: false
+        type: choice
+        default: '不构建(ColorOS17)'
+        options:
+          - '不构建(ColorOS17)'
+          - "OnePlus-16-6.18.21"
       ksu_variant:
         description: 'KernelSU 变体'
         required: true
@@ -285,23 +293,23 @@ jobs:
           echo "::group::Matrix generation"
 
           # ColorOS is a display label. The selected input determines the config directory.
-          sel_c15='${{ inputs.op_model_c15 }}'
-          sel_c16='${{ inputs.op_model_c16 }}'
           selected=""
-          if [[ -n "$sel_c15" && "$sel_c15" != 不构建* ]]; then
-            selected="$sel_c15"
-            os_dir=c15
-          fi
-          if [[ -n "$sel_c16" && "$sel_c16" != 不构建* ]]; then
+          for group in c15 c16 c17; do
+            case "$group" in
+              c15) choice='${{ inputs.op_model_c15 }}' ;;
+              c16) choice='${{ inputs.op_model_c16 }}' ;;
+              c17) choice='${{ inputs.op_model_c17 }}' ;;
+            esac
+            [[ -z "$choice" || "$choice" == 不构建* ]] && continue
             if [ -n "$selected" ]; then
-              echo "::error::ColorOS15 与 ColorOS16 只能选择一个设备"
+              echo "::error::只能选择一个设备"
               exit 1
             fi
-            selected="$sel_c16"
-            os_dir=c16
-          fi
+            selected="$choice"
+            os_dir="$group"
+          done
           if [ -z "$selected" ]; then
-            echo "::error::请在 ColorOS15 或 ColorOS16 中选择一个要构建的设备"
+            echo "::error::请在 ColorOS15、ColorOS16 或 ColorOS17 中选择一个要构建的设备"
             exit 1
           fi
           model_display="${selected% *}"
@@ -374,6 +382,7 @@ jobs:
                 OP15) flat="OnePlus-15" ;;
                 OP15T) flat="OnePlus-15T" ;;
                 OP15r) flat="OnePlus-15R" ;;
+                OP16) flat="OnePlus-16" ;;
                 *) flat="$dev" ;;
               esac
               echo "$flat${ver:+-$ver}"

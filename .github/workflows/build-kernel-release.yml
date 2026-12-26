@@ -21,15 +21,18 @@ on:
         required: true
         type: choice
         options:
+          - ColorOS15+16+17
           - ColorOS15+16
           - ColorOS15
           - ColorOS16
+          - ColorOS17
+          - android17-6.18
           - android16-6.12
           - android15-6.6
           - android14-6.1
           - android13-5.15
           - android12-5.10
-        default: ColorOS15+16
+        default: ColorOS15+16+17
       ksu_variant:
         description: 'KernelSU 变体'
         required: true
@@ -116,6 +119,7 @@ jobs:
       susfs_hash_android14_6_1:  ${{ steps.set-matrix.outputs.susfs_hash_android14_6_1 }}
       susfs_hash_android15_6_6:  ${{ steps.set-matrix.outputs.susfs_hash_android15_6_6 }}
       susfs_hash_android16_6_12: ${{ steps.set-matrix.outputs.susfs_hash_android16_6_12 }}
+      susfs_hash_android17_6_18: ${{ steps.set-matrix.outputs.susfs_hash_android17_6_18 }}
       ksu_resolved_hash:    ${{ steps.set-matrix.outputs.ksu_resolved_hash }}
       ksu_repo_url: ${{ steps.set-matrix.outputs.ksu_repo_url }}
       ksu_options_normalized: ${{ steps.set-matrix.outputs.ksu_options_normalized }}
@@ -164,6 +168,9 @@ jobs:
           jq_filter="."
           
           case "$input" in
+            ColorOS15+16+17|C15+16+17)
+              jq_filter='map(select(.os_version == "C15" or .os_version == "C16" or .os_version == "C17"))'
+              ;;
             ColorOS15+16|C15+16)
               jq_filter="map(select(.os_version == \"C15\" or .os_version == \"C16\"))"
               ;;
@@ -173,15 +180,17 @@ jobs:
             ColorOS16|C16)
               jq_filter="map(select(.os_version == \"C16\"))"
               ;;
+            ColorOS17|C17)
+              jq_filter='map(select(.os_version == "C17"))'
+              ;;
             android*-*.*)
               # Extract android version and kernel version
               IFS='-' read -r av kv <<< "$input"
               
-              # Build android*-* only for C15 and C16
-              jq_filter="map(select(.os_version == \"C15\" or .os_version == \"C16\")) | map(select(.android_version == \"$av\" and .kernel_version == \"$kv\"))"
+              jq_filter="map(select(.os_version == \"C15\" or .os_version == \"C16\" or .os_version == \"C17\")) | map(select(.android_version == \"$av\" and .kernel_version == \"$kv\"))"
               
               echo "ℹ️  Android-Kernel filter applied: $av-$kv"
-              echo "   Restricted to: ColorOS15 and ColorOS16 only"
+              echo "   Restricted to: ColorOS15, ColorOS16 and ColorOS17"
               ;;
             *)
               echo "::warning::Unknown input '$input'. Using empty filter."
@@ -368,6 +377,23 @@ jobs:
               fi
             fi
             
+            if [[ "$key" == "android17-6.18" ]]; then
+              resolved="$user_val"
+              if [[ ! "$resolved" =~ ^[0-9a-f]{40}$ ]]; then
+                resolved=$(git ls-remote --exit-code https://github.com/LingLuo17/susfs4ksu.git "refs/heads/$user_val" | cut -f1)
+              fi
+              [[ "$resolved" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid SUSFS revision for $key"; exit 1; }
+              susfs_hashes["$key"]="$resolved"
+              if [ "${{ inputs.release_type }}" != "Actions" ]; then
+                header=$(curl -fsSL --retry 3 "https://raw.githubusercontent.com/LingLuo17/susfs4ksu/$resolved/kernel_patches/include/linux/susfs.h")
+                version=$(awk -F'"' '/^#define[[:space:]]+SUSFS_VERSION[[:space:]]/ {print $2; exit}' <<< "$header")
+                [ -n "$version" ] || { echo "::error::Missing SUSFS_VERSION for $key"; exit 1; }
+                susfs_versions_per_key["$key"]="$version"
+              fi
+              echo "  ✅ Resolved: $key → $resolved"
+              continue
+            fi
+
             # Build GraphQL query — include blob fetch only when releasing
             HASH_QUERY="{ project(fullPath: \"${GITLAB_PROJECT_PATH}\") { repository { ch: commit(ref: \"${user_val}\") { sha } } } }"
             RELEASE_QUERY="{ project(fullPath: \"${GITLAB_PROJECT_PATH}\") { repository { ch: commit(ref: \"${user_val}\") { sha } blobs(paths: [\"kernel_patches/include/linux/susfs.h\"], ref: \"${user_val}\") { nodes { rawBlob } } } } }"
@@ -433,6 +459,7 @@ jobs:
           echo "susfs_hash_android14_6_1=${susfs_hashes[android14-6.1]:-unknown}"   >> "$GITHUB_OUTPUT"
           echo "susfs_hash_android15_6_6=${susfs_hashes[android15-6.6]:-unknown}"   >> "$GITHUB_OUTPUT"
           echo "susfs_hash_android16_6_12=${susfs_hashes[android16-6.12]:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "susfs_hash_android17_6_18=${susfs_hashes[android17-6.18]:-unknown}" >> "$GITHUB_OUTPUT"
           
           # SUSFS_VERSION — only when releasing
           if [ "${{ inputs.release_type }}" != "Actions" ]; then
@@ -469,12 +496,14 @@ jobs:
             --arg android14 "${susfs_hashes[android14-6.1]:-unknown}" \
             --arg android15 "${susfs_hashes[android15-6.6]:-unknown}" \
             --arg android16 "${susfs_hashes[android16-6.12]:-unknown}" \
+            --arg android17 "${susfs_hashes[android17-6.18]:-unknown}" \
             '{
               "android12-5.10": $android12,
               "android13-5.15": $android13,
               "android14-6.1":  $android14,
               "android15-6.6":  $android15,
-              "android16-6.12": $android16
+              "android16-6.12": $android16,
+              "android17-6.18": $android17
             }')
           
           echo "$susfs_hashes_json" > susfs_lookup_temp.json
@@ -564,6 +593,7 @@ jobs:
             OP15) flat="OnePlus-15" ;;
             OP15T) flat="OnePlus-15T" ;;
             OP15r) flat="OnePlus-15R" ;;
+            OP16) flat="OnePlus-16" ;;
             *) flat="$dev" ;;
           esac
             [ -n "$ver" ] && flat="$flat-$ver"
@@ -828,6 +858,7 @@ jobs:
         uses: ./.github/actions/build-kernel
         with:
           op_config_json: ${{ steps.prepare_config.outputs.config_json }}
+          susfs_commit_hash_or_branch: ${{ matrix.android_version == 'android17' && matrix.susfs_resolved_hash || '' }}
           ksu_type: ${{ matrix.ksu_type }}
           ksu_branch_or_hash: ${{ matrix.ksu_resolved_hash }}
           use_rekernel: ${{ inputs.use_rekernel }}
@@ -1154,6 +1185,7 @@ jobs:
             ["android14-6.1"]="${{ needs.set-op-model.outputs.susfs_hash_android14_6_1 }}"
             ["android15-6.6"]="${{ needs.set-op-model.outputs.susfs_hash_android15_6_6 }}"
             ["android16-6.12"]="${{ needs.set-op-model.outputs.susfs_hash_android16_6_12 }}"
+            ["android17-6.18"]="${{ needs.set-op-model.outputs.susfs_hash_android17_6_18 }}"
           )
           
           # List of GKI versions present in this run
@@ -1260,7 +1292,11 @@ jobs:
           for key in "${active_gki_keys[@]}"; do
             [ -z "$key" ] && continue
             scope_label=$(echo "$key" | sed -E 's/^android([0-9]+)-([0-9.]+)$/Android \1 \/ \2/')
-            echo "- ${scope_label}: [\`${susfs_map[$key]:-unknown}\`](https://gitlab.com/simonpunk/susfs4ksu/-/commit/${susfs_map[$key]:-unknown})" >> susfs_commits.md
+            commit_url="https://gitlab.com/simonpunk/susfs4ksu/-/commit"
+            if [[ "$key" == "android17-6.18" ]]; then
+              commit_url="https://github.com/LingLuo17/susfs4ksu/commit"
+            fi
+            echo "- ${scope_label}: [\`${susfs_map[$key]:-unknown}\`](${commit_url}/${susfs_map[$key]:-unknown})" >> susfs_commits.md
           done
           [ -s susfs_commits.md ] || echo "- 未获取到本次构建对应的 SUSFS 提交信息" > susfs_commits.md
 

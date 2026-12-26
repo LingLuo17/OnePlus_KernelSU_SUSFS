@@ -128,7 +128,9 @@ jobs:
                         remote_name = project.get('remote', def_remote)
                         rev = project.get('revision', def_rev)
                         base_url = remotes.get(remote_name, "").rstrip('/')
-                        cache_filename = f"{type_label}-{rev}.tar.gz"
+                        subdir = project.get("archive-subdir")
+                        cache_rev = f"{rev}-{subdir}" if subdir else rev
+                        cache_filename = f"{type_label}-{cache_rev}.tar.gz"
                         
                         if not remote_name or not rev:
                           print(f"⚠️ Skipping toolchain project '{name}' because remote or revision cannot be resolved.")
@@ -136,7 +138,8 @@ jobs:
                         
                         if cache_filename not in unique_toolchains:
                             if "googlesource.com" in base_url:
-                                dl_url = f"{base_url}/{name}/+archive/{rev}.tar.gz"
+                                archive_ref = f"{rev}/{subdir}" if subdir else rev
+                                dl_url = f"{base_url}/{name}/+archive/{archive_ref}.tar.gz"
                             elif "github.com" in base_url:
                                 dl_url = f"{base_url}/{name}/archive/{rev}.tar.gz"
                             elif "git.codelinaro.org" in base_url or "gitlab.com" in base_url:
@@ -151,15 +154,21 @@ jobs:
                             print(f"♻️ [{op_model}][{op_os_version}] -> Using existing {type_label}: {rev}")
               except Exception as e:
                   print(f"⚠️ Failed to process {op_manifest}: {e}")
-          # SUSFS 分支归档也进缓存：构建时优先从本仓库 Release 下载，
-          # 避免几十个矩阵 build job 并发请求 GitLab 归档接口被限流
-          for br in ["gki-android12-5.10", "gki-android13-5.15", "gki-android14-6.1",
-                     "gki-android15-6.6", "gki-android16-6.12"]:
+          # Mirror each enabled GKI branch once, even when multiple devices share it.
+          branches = sorted({
+              f"gki-{cfg['android_version']}-{cfg['kernel_version']}"
+              for cfg in configs if cfg.get("susfs")
+          })
+          for br in branches:
+              if br == "gki-android17-6.18":
+                  archive_url = f"https://github.com/LingLuo17/susfs4ksu/archive/refs/heads/{br}.tar.gz"
+              else:
+                  archive_url = f"https://gitlab.com/simonpunk/susfs4ksu/-/archive/{br}/susfs4ksu-{br}.tar.gz"
               fn = f"susfs-{br}.tar.gz"
               if fn not in unique_toolchains:
                   unique_toolchains[fn] = {
                       "rev": br,
-                      "url": f"https://gitlab.com/simonpunk/susfs4ksu/-/archive/{br}/susfs4ksu-{br}.tar.gz",
+                      "url": archive_url,
                       "name": f"susfs4ksu-{br}",
                       "type_label": "susfs",
                       "cache_file": fn,
@@ -192,7 +201,7 @@ jobs:
 
           echo "🔍 Checking if $FILENAME exists in mirror..."
 
-          # SUSFS 分支归档是移动目标（GitLab 分支头持续前进），过时缓存会让构建
+          # SUSFS 分支归档是移动目标（上游分支头持续前进），过时缓存会让构建
           # 拿到旧补丁而缺少最新兼容性修复。因此 susfs 不走本地/上游缓存快速路径，
           # 每次都从源站刷新；单个归档仅数 MB，代价可忽略。
           if [ "${{ matrix.type_label }}" != "susfs" ]; then

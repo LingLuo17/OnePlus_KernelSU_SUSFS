@@ -232,8 +232,8 @@ runs:
         
         if [[ -z "$os_version" ]]; then
           errors+=("Input 'os_version' cannot be empty")
-        elif [[ ! "$os_version" =~ ^C1[56]$ ]]; then
-          errors+=("Input 'os_version' must be C15 or C16. Got: '$os_version'")
+        elif [[ ! "$os_version" =~ ^C1[567]$ ]]; then
+          errors+=("Input 'os_version' must be C15, C16 or C17. Got: '$os_version'")
         fi
         
         if [[ -z "$hmbird" ]]; then
@@ -481,6 +481,7 @@ runs:
             OP15) flat="OnePlus-15" ;;
             OP15T) flat="OnePlus-15T" ;;
             OP15r) flat="OnePlus-15R" ;;
+            OP16) flat="OnePlus-16" ;;
             *) flat="$dev" ;;
           esac
         [ -n "$ver" ] && flat="$flat-$ver"
@@ -508,7 +509,7 @@ runs:
         echo "::group::Get kernel version"
         cd "$COMMON_KERNEL_FOLDER"
         
-        CONFIG_FILES=("build.config.common" "build.config.constants")
+        CONFIG_FILES=("build.config.common" "build.config.constants" "bazel/constants.scl")
         BRANCH_LINE=""
         for f in "${CONFIG_FILES[@]}"; do
           if [ -f "$f" ]; then
@@ -522,6 +523,7 @@ runs:
         fi
         
         BRANCH_VALUE="${BRANCH_LINE#*=}"
+        BRANCH_VALUE="${BRANCH_VALUE//\"/}"
         ANDROID_VERSION="${BRANCH_VALUE%-*}"
         
         if [ -z "$ANDROID_VERSION" ]; then
@@ -964,6 +966,9 @@ runs:
           
           SUSFS_BRANCH="${SUSFS_INPUT:-$SUSFS_KERNEL_BRANCH}"
           SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu.git"
+          if [[ "$SUSFS_KERNEL_BRANCH" == "gki-android17-6.18" ]]; then
+            SUSFS_REPO="https://github.com/LingLuo17/susfs4ksu.git"
+          fi
 
           # configs/config 自定义提交优先：custom=true 且对应分支填有 40 位 hash 时
           # 固定使用该提交（回退到稳定版本 / 规避上游兼容性问题）
@@ -979,14 +984,16 @@ runs:
         fi
         
         extract_susfs_archive() {
-          local archive="$1" sha
+          local archive="$1" expected="${2:-}" sha
+          sha=$(git get-tar-commit-id < <(gzip -dc "$archive") 2>/dev/null) || sha=""
+          [[ -z "$expected" || "$sha" == "$expected" ]] || return 1
           mkdir -p "$SUSFS_FOLDER" || return 1
           tar -I "pigz -p $(nproc 2>/dev/null || echo 4) -b 256" -x --record-size=1M \
             -f "$archive" -C "$SUSFS_FOLDER" --strip-components=1 --no-same-owner || return 1
 
           # Git archives store the commit in a PAX header and give files its timestamp.
           # Running git log in the extracted tree would find the parent repository.
-          if sha=$(git get-tar-commit-id < <(gzip -dc "$archive") 2>/dev/null) && [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+          if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
             SUSFS_COMMIT_SHA="$sha"
             SUSFS_COMMIT_DATE=$(date -u -r "$SUSFS_FOLDER/kernel_patches/include/linux/susfs.h" '+%Y-%m-%d %H:%M:%S %z' 2>/dev/null || echo unknown)
           fi
@@ -1083,27 +1090,43 @@ runs:
           echo "Using SUSFS branch/commit: $SUSFS_BRANCH"
           SUSFS_COMMIT_SHA=unknown
           SUSFS_COMMIT_DATE=unknown
-          # configs/config 锁定具体提交时改走定向 git 获取：GitLab 归档接口
-          # （/-/archive/<ref>/）只接受分支/标签名，传 40 位 SHA 会返回 403，
-          # 而 toolchain-cache 只有分支归档（susfs-<branch>.tar.gz），因此
-          # 直接 fetch 该提交（--depth 1 浅取，体积与归档相当）。
-          if [[ "$SUSFS_BRANCH" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "📌 Pinned SUSFS commit from configs/config: $SUSFS_BRANCH"
+          # A moving branch archive can serve a resolved commit only if its Git SHA matches.
+          github_mirror_hit() {
+            local archive expected="$SUSFS_BRANCH"
+            if [[ "$expected" == "$SUSFS_KERNEL_BRANCH" ]]; then
+              expected=$(git ls-remote --exit-code "$SUSFS_REPO" "refs/heads/$expected" | cut -f1) || return 1
+            fi
+            [[ "$expected" =~ ^[0-9a-f]{40}$ ]] || return 1
+            archive=$(mktemp) || return 1
+            if curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 -o "$archive" \
+                 "https://github.com/${{ github.repository }}/releases/download/toolchain-cache/susfs-${SUSFS_KERNEL_BRANCH}.tar.gz" && \
+               extract_susfs_archive "$archive" "$expected"; then
+              rm -f "$archive"
+              return 0
+            fi
+            rm -f "$archive"
+            return 1
+          }
+
+          if [[ "$SUSFS_KERNEL_BRANCH" == "gki-android17-6.18" ]] && github_mirror_hit; then
+            echo "✅ SUSFS synced from toolchain-cache ($SUSFS_COMMIT_SHA)"
+          elif [[ "$SUSFS_BRANCH" =~ ^[0-9a-f]{40}$ || "$SUSFS_KERNEL_BRANCH" == "gki-android17-6.18" ]]; then
+            echo "Fetching SUSFS ref $SUSFS_BRANCH from $SUSFS_REPO"
             rm -rf "$SUSFS_FOLDER"
             PIN_OK=false
             for ATTEMPT in 1 2 3; do
-              echo "🔄 SUSFS pinned-commit fetch attempt $ATTEMPT/3..."
+              echo "🔄 SUSFS fetch attempt $ATTEMPT/3..."
               rm -rf "$SUSFS_FOLDER"
               mkdir -p "$SUSFS_FOLDER"
               if git -C "$SUSFS_FOLDER" init -q . && \
                  git -C "$SUSFS_FOLDER" remote add origin "$SUSFS_REPO" && \
                  git -C "$SUSFS_FOLDER" fetch -q --depth 1 origin "$SUSFS_BRANCH" && \
                  git -C "$SUSFS_FOLDER" checkout -q FETCH_HEAD; then
-                echo "✅ SUSFS pinned commit fetched: $SUSFS_BRANCH"
+                echo "✅ SUSFS ref fetched: $SUSFS_BRANCH"
                 PIN_OK=true
                 break
               fi
-              echo "⚠️ attempt $ATTEMPT/3 failed for pinned commit $SUSFS_BRANCH"
+              echo "⚠️ attempt $ATTEMPT/3 failed for ref $SUSFS_BRANCH"
               sleep 5
             done
             if [ "$PIN_OK" != "true" ]; then
@@ -2139,8 +2162,14 @@ runs:
           echo "Hmbird not enabled, skipping fengchi patch"
         fi
 
+        overlay_patch="$KERNEL_PATCHES_FOLDER/oneplus/module_overlay/0001-module-Add-module-intercept-and-overlay-mechanism-$ANDROID_VER-$KERNEL_VER.patch"
+        if [[ "$KERNEL_VER" == "6.18" && ! -f "$overlay_patch" ]]; then
+          echo "No module overlay patch for $ANDROID_VER-$KERNEL_VER, using stock module loading"
+          echo "::endgroup::"
+          exit 0
+        fi
         echo "Patching module intercept and overlay mechanism"
-        patch -p1 < "$KERNEL_PATCHES_FOLDER/oneplus/module_overlay/0001-module-Add-module-intercept-and-overlay-mechanism-$ANDROID_VER-$KERNEL_VER.patch"
+        patch -p1 < "$overlay_patch"
         if [ -d "$COMMON_KERNEL_FOLDER/kernel/module/module_overlay/" ]; then
           chmod +x ./kernel/module/module_overlay/convert_overlay.sh
         elif [ -d "$COMMON_KERNEL_FOLDER/kernel/module_overlay/" ]; then
@@ -2350,6 +2379,12 @@ runs:
         set -euo pipefail
         echo "::group::Apply NTSync patch"
         cd "$COMMON_KERNEL_FOLDER"
+        if [[ "$KERNEL_VER" == "6.18" ]] && grep -q '^config NTSYNC$' drivers/misc/Kconfig; then
+          echo "CONFIG_NTSYNC=y" >> arch/arm64/configs/gki_defconfig
+          echo "Using in-tree NTSync"
+          echo "::endgroup::"
+          exit 0
+        fi
         NTSYNC_FOLDER="$KERNEL_PATCHES_FOLDER/common/ntsync"
         GKI_KEY="${ANDROID_VER}-${KERNEL_VER}"
         BRANCH_SUFFIX=$(basename "$OP_BRANCH")
@@ -2491,7 +2526,7 @@ runs:
         cd "$COMMON_KERNEL_FOLDER"
         KERNEL_VERSION="${{ env.KERNEL_VER }}"
         
-        if [[ "$KERNEL_VERSION" == "6.12" ]] || [[ "$OP_BRANCH" == wild/mt* ]]; then
+        if [[ "$KERNEL_VERSION" == "6.12" || "$KERNEL_VERSION" == "6.18" ]] || [[ "$OP_BRANCH" == wild/mt* ]]; then
           echo "::debug::Skipping CONFIG_BPF_STREAM_PARSER for $KERNEL_VERSION / $OP_BRANCH"
         else
           echo "CONFIG_BPF_STREAM_PARSER=y" >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
@@ -2980,6 +3015,9 @@ runs:
         export ARCH=arm64 SUBARCH=arm64
         export CROSS_COMPILE=aarch64-linux-gnu-
         export PAHOLE="$KERNEL_PLATFORM_FOLDER/prebuilts/kernel-build-tools/linux-x86/bin/pahole"
+        if [[ ! -x "$PAHOLE" && -x "$KERNEL_PLATFORM_FOLDER/prebuilts/kernel-build-tools/linux_musl-x86/bin/pahole" ]]; then
+          export PAHOLE="$KERNEL_PLATFORM_FOLDER/prebuilts/kernel-build-tools/linux_musl-x86/bin/pahole"
+        fi
         export LD=ld.lld HOSTLD=ld.lld AR=llvm-ar NM=llvm-nm 
         export OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip
         
