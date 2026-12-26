@@ -133,6 +133,7 @@ permissions:
 jobs:
   analyze:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       should_cleanup: ${{ steps.analysis.outputs.should_cleanup }}
       total_cache_size: ${{ steps.analysis.outputs.total_size }}
@@ -451,6 +452,7 @@ jobs:
 
   cleanup-caches:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     needs: analyze
     if: |
       always() &&
@@ -783,6 +785,7 @@ jobs:
 
   cleanup-runs:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     needs: analyze
     if: |
       always() &&
@@ -945,6 +948,7 @@ jobs:
 
   final-report:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     needs: [analyze, cleanup-caches, cleanup-runs]
     if: always()
     

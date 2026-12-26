@@ -272,6 +272,7 @@ on:
 jobs:
   set-matrix:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
       model: ${{ steps.set-matrix.outputs.model }}
@@ -458,6 +459,7 @@ jobs:
     name: Prepare ccache binary (download once)
     if: ${{ !inputs.clean_build }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Download custom ccache once
         run: |
@@ -504,6 +506,7 @@ jobs:
     # 钉在 24.04：ZyC / Android 预编译工具链依赖旧 glibc 与 libxml2.so.2，
     # ubuntu-latest 滚到 26.04 后这些二进制在 kconfig 阶段即失败。
     runs-on: ubuntu-24.04
+    timeout-minutes: 180
     steps:
       - name: 📥 Checkout Code
         uses: actions/checkout@v6

@@ -22,6 +22,7 @@ on:
         type: choice
         options:
           - ColorOS15+16+17
+          - CANARY
           - ColorOS15+16
           - ColorOS15
           - ColorOS16
@@ -110,6 +111,7 @@ on:
 jobs:
   set-op-model:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
       device_count: ${{ steps.set-matrix.outputs.count }}
@@ -121,6 +123,8 @@ jobs:
       susfs_hash_android16_6_12: ${{ steps.set-matrix.outputs.susfs_hash_android16_6_12 }}
       susfs_hash_android17_6_18: ${{ steps.set-matrix.outputs.susfs_hash_android17_6_18 }}
       ksu_resolved_hash:    ${{ steps.set-matrix.outputs.ksu_resolved_hash }}
+      kernel_patches_resolved_hash: ${{ steps.set-matrix.outputs.kernel_patches_resolved_hash }}
+      susfs_refs: ${{ steps.set-matrix.outputs.susfs_refs }}
       ksu_repo_url: ${{ steps.set-matrix.outputs.ksu_repo_url }}
       ksu_options_normalized: ${{ steps.set-matrix.outputs.ksu_options_normalized }}
       susfs_base_version: ${{ steps.set-matrix.outputs.susfs_base_version }}
@@ -133,6 +137,7 @@ jobs:
           sparse-checkout: |
             configs/
             scripts/
+            .github/canary-models.txt
           sparse-checkout-cone-mode: false
 
       - name: 🔍 Generate build matrix
@@ -143,6 +148,10 @@ jobs:
           echo "::group::Matrix generation"
           
           input="${{ github.event.inputs.op_model }}"
+          if [[ "$input" == CANARY && "${{ inputs.release_type }}" != Actions ]]; then
+            echo "::error::CANARY only supports release_type=Actions."
+            exit 1
+          fi
           ksu_variant="${{ github.event.inputs.ksu_variant }}"
           source scripts/ksu_variant.sh "$ksu_variant"
           ksu_hash="$KSU_BRANCH"
@@ -168,6 +177,43 @@ jobs:
           jq_filter="."
           
           case "$input" in
+            CANARY)
+              echo "🌙 Canary mode: one device per full kernel version"
+              python3 - <<'PYEOF'
+          import json
+          import sys
+          from pathlib import Path
+
+          def full_version(device):
+              kernel = device["model"].rsplit("-", 1)[-1]
+              return f'{device["android_version"]}-{kernel}'
+
+          matrix = Path("matrix.json")
+          devices = json.loads(matrix.read_text())
+          versions = {full_version(d) for d in devices}
+          selected = {}
+          for line in Path(".github/canary-models.txt").read_text().splitlines():
+              line = line.strip()
+              if not line or line.startswith("#"):
+                  continue
+              parts = line.split()
+              if len(parts) != 3:
+                  sys.exit(f"::error::Malformed canary entry: {line!r}")
+              version, model, os_version = parts
+              if version in selected:
+                  sys.exit(f"::error::Duplicate canary version: {version}")
+              hits = [d for d in devices if d["model"] == model and d["os_version"] == os_version]
+              if len(hits) != 1 or full_version(hits[0]) != version:
+                  sys.exit(f"::error::Expected one matching config for {line!r}. Update .github/canary-models.txt")
+              selected[version] = hits[0]
+              print(f"  canary: {version} -> {model} ({os_version})")
+          missing = versions - selected.keys()
+          if missing:
+              sys.exit(f"::error::Missing versions in .github/canary-models.txt: {', '.join(sorted(missing))}")
+          matrix.write_text(json.dumps(list(selected.values()), indent=2))
+          print(f"Canary representatives selected: {len(selected)}")
+          PYEOF
+              ;;
             ColorOS15+16+17|C15+16+17)
               jq_filter='map(select(.os_version == "C15" or .os_version == "C16" or .os_version == "C17"))'
               ;;
@@ -342,6 +388,28 @@ jobs:
           echo "BBG override: $bbg"
           echo "Network enhancement override: $net"
 
+          # kernel_patches hash fetch (resolved once; the snapshot itself is
+          # prepared by prepare_upstream_sources so every leg uses identical bytes)
+          KERNEL_PATCHES_REPO_URL="https://github.com/WildKernels/kernel_patches.git"
+          kernel_patches_resolved_hash=""
+          for attempt in 1 2 3; do
+            if resolved_line=$(timeout 60 git ls-remote "$KERNEL_PATCHES_REPO_URL" refs/heads/main 2>/dev/null); then
+              kernel_patches_resolved_hash=$(awk 'NR==1 {print $1}' <<<"$resolved_line")
+              if [[ "$kernel_patches_resolved_hash" =~ ^[0-9a-f]{40}$ ]]; then
+                break
+              fi
+            fi
+            kernel_patches_resolved_hash=""
+            echo "::warning::kernel_patches ls-remote failed (attempt $attempt/3); retrying..."
+            sleep $(( attempt * 5 ))
+          done
+          if [ -z "$kernel_patches_resolved_hash" ]; then
+            echo "::error::Could not resolve WildKernels/kernel_patches main"
+            exit 1
+          fi
+          echo "  ✅ Resolved: WildKernels/kernel_patches/main → $kernel_patches_resolved_hash"
+          echo "kernel_patches_resolved_hash=$kernel_patches_resolved_hash" >> "$GITHUB_OUTPUT"
+
           # SUSFS hash fetch
           GITLAB_PROJECT_PATH="simonpunk/susfs4ksu"
           
@@ -506,6 +574,7 @@ jobs:
               "android17-6.18": $android17
             }')
           
+          echo "susfs_refs=$(jq -c . <<< "$susfs_hashes_json")" >> "$GITHUB_OUTPUT"
           echo "$susfs_hashes_json" > susfs_lookup_temp.json
           merged_matrix=$(echo "$merged_matrix" | jq \
             --slurpfile hashes_array susfs_lookup_temp.json \
@@ -631,6 +700,7 @@ jobs:
     name: Prepare ccache binary (download once)
     if: ${{ !inputs.clean_build }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       # Download the custom ccache binary ONCE for the whole matrix and share it as
       # an artifact. Previously every parallel matrix job curl'd the same GitHub raw
@@ -665,17 +735,62 @@ jobs:
           retention-days: 1
           if-no-files-found: warn
 
+  prepare_upstream_sources:
+    name: Prepare upstream sources and ABI baseline
+    needs: set-op-model
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: scripts/
+          persist-credentials: false
+
+      - name: Fetch previous ABI baseline
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release list --limit 30 --exclude-drafts --json tagName \
+            --jq '[.[] | select(.tagName != "toolchain-cache" and .tagName != "ccache-cache")][0].tagName // empty' || true)
+          mkdir -p upstream
+          if [[ -n "$tag" ]] && gh release download "$tag" --pattern abi-symvers.tar.gz --dir upstream; then
+            echo "Using ABI baseline from $tag"
+          else
+            echo "Previous ABI baseline unavailable"
+          fi
+
+      - name: Download shared patch sources
+        env:
+          KERNEL_PATCHES_SHA: ${{ needs.set-op-model.outputs.kernel_patches_resolved_hash }}
+          SUSFS_REFS: ${{ needs.set-op-model.outputs.susfs_refs }}
+          KSU_VARIANT: ${{ inputs.ksu_variant }}
+          ENABLE_BBG: ${{ inputs.enable_bbg }}
+        run: bash scripts/prefetch_sources.sh
+
+      - name: Upload shared patch sources
+        uses: actions/upload-artifact@v7
+        with:
+          name: upstream-sources.tar.gz
+          path: upstream-sources.tar.gz
+          archive: false
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   build:
     name: ${{ matrix.model_display }}-${{ matrix.os_display }}-${{ matrix.ksu_type }}
-    needs: [set-op-model, mirror_toolchain, prepare_ccache, get-manager]
+    needs: [set-op-model, mirror_toolchain, prepare_ccache, prepare_upstream_sources, get-manager]
     if: |
       !cancelled() &&
       needs.set-op-model.result == 'success' &&
+      needs.prepare_upstream_sources.result == 'success' &&
       (needs.get-manager.result == 'success' || (inputs.ksu_variant != 'KernelSU' && inputs.ksu_variant != 'KernelSU-Next')) &&
       (needs.mirror_toolchain.result == 'success' || needs.mirror_toolchain.result == 'skipped')
     # 钉在 24.04：ZyC / Android 预编译工具链依赖旧 glibc 与 libxml2.so.2，
     # ubuntu-latest 滚到 26.04 后这些二进制在 kconfig 阶段即失败。
     runs-on: ubuntu-24.04
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.set-op-model.outputs.matrix) }}
@@ -688,6 +803,30 @@ jobs:
       - name: 🧹 Emergency Disk Cleanup
         if: ${{ matrix.disk_cleanup }}
         uses: ./.github/actions/disk-cleanup
+
+      - name: Download shared patch sources
+        uses: actions/download-artifact@v8
+        with:
+          name: upstream-sources.tar.gz
+          path: upstream-snapshots
+
+      - name: Extract patch sources and previous ABI baseline
+        env:
+          GKI_KEY: ${{ matrix.android_version }}-${{ matrix.kernel_version }}
+          ABI_ENTRY: abi-${{ matrix.model }}_${{ matrix.os_version }}
+        run: |
+          set -euo pipefail
+          tar -xzf upstream-snapshots/upstream-sources.tar.gz --no-same-owner
+          mv upstream/kernel_patches kernel_patches
+          if [[ "${{ matrix.susfs }}" == true ]]; then
+            mv "upstream/$GKI_KEY" susfs4ksu
+          fi
+          if [[ -s upstream/abi-symvers.tar.gz ]]; then
+            mkdir -p abi-prev
+            tar -xzf upstream/abi-symvers.tar.gz -C abi-prev "./$ABI_ENTRY/Module.symvers" 2>/dev/null ||
+              echo "No previous ABI baseline for $ABI_ENTRY"
+          fi
+          rm -f upstream-snapshots/upstream-sources.tar.gz upstream/abi-symvers.tar.gz
 
       - name: Install Minimal Dependencies
         run: |
@@ -858,7 +997,9 @@ jobs:
         uses: ./.github/actions/build-kernel
         with:
           op_config_json: ${{ steps.prepare_config.outputs.config_json }}
-          susfs_commit_hash_or_branch: ${{ matrix.android_version == 'android17' && matrix.susfs_resolved_hash || '' }}
+          susfs_commit_hash_or_branch: ${{ matrix.susfs_resolved_hash }}
+          kernel_patches_sha: ${{ needs.set-op-model.outputs.kernel_patches_resolved_hash }}
+          abi_prev_symvers_dir: ${{ github.workspace }}/abi-prev
           ksu_type: ${{ matrix.ksu_type }}
           ksu_branch_or_hash: ${{ matrix.ksu_resolved_hash }}
           use_rekernel: ${{ inputs.use_rekernel }}
@@ -950,6 +1091,7 @@ jobs:
   collect-build-logs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     needs: [build]
     steps:
       - name: 下载编译失败日志
@@ -1041,9 +1183,11 @@ jobs:
   trigger-release:
     needs: [set-op-model, build, get-manager]
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     if: |
       !cancelled() &&
       inputs.release_type != 'Actions' &&
+      inputs.op_model != 'CANARY' &&
       needs.build.result == 'success' &&
       needs.set-op-model.result == 'success'
     env:
@@ -1109,7 +1253,7 @@ jobs:
           echo "=== Start building the release notes ==="
           
           # Remove ccache-binary artifacts
-          rm -f ./downloaded-artifacts/ccache-binary.zip
+          rm -f ./downloaded-artifacts/ccache-binary.zip ./downloaded-artifacts/upstream-sources.tar.gz
 
           # 构建日志不作为 release 资产发布
           rm -f ./downloaded-artifacts/*-Build-Logs.zip ./downloaded-artifacts/AIO-BUILD-LOGS.zip
@@ -1275,6 +1419,7 @@ jobs:
           | KernelSU 变体 | $ksu_type |
           | KernelSU 版本 | $ksu_ver_global |
           | SUSFS | $SUSFS_BASE_VERSION |
+          | kernel_patches 提交 | ${{ needs.set-op-model.outputs.kernel_patches_resolved_hash }} |
           | Hook 类型 | SUSFS Inline Hooks |
           | LTO | thin |
           | BBG 基带保护 | ${{ inputs.enable_bbg && '开启' || '未开启' }} |
@@ -1402,3 +1547,29 @@ jobs:
             fi
           done
 
+      - name: 📤 Upload ABI symvers archive
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+          abi_tars=()
+          for t in ./downloaded-artifacts/abi-*.tar.gz; do
+            case "$(basename "$t")" in
+              abi-prev-symvers.tar.gz) continue ;;
+            esac
+            abi_tars+=("$t")
+          done
+          if [ ${#abi_tars[@]} -eq 0 ]; then
+            echo "::warning::No per-device ABI symvers artifacts found; skipping abi-symvers.tar.gz upload"
+            exit 0
+          fi
+          mkdir -p abi-pack
+          for t in "${abi_tars[@]}"; do
+            entry=$(basename "$t" .tar.gz)
+            mkdir -p "abi-pack/$entry"
+            tar -xzf "$t" -C "abi-pack/$entry" || echo "::warning::Failed to unpack $t"
+          done
+          tar -czf abi-symvers.tar.gz -C abi-pack .
+          echo "Uploading abi-symvers.tar.gz (${#abi_tars[@]} device entries) to ${{ env.NEW_TAG }}..."
+          gh release upload "${{ env.NEW_TAG }}" abi-symvers.tar.gz --clobber

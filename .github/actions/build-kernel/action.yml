@@ -45,6 +45,14 @@ inputs:
     description: 'SUSFS branch or commit hash (empty = auto-detect by kernel version)'
     required: false
     default: ""
+  kernel_patches_sha:
+    description: 'Expected commit of the shared kernel_patches snapshot'
+    required: false
+    default: ''
+  abi_prev_symvers_dir:
+    description: 'Directory containing the previous release ABI baselines'
+    required: false
+    default: ''
   build_timestamp:
     description: 'Custom kernel build timestamp shown in uname -a. Format: Wkd Mon DD HH:MM:SS UTC YYYY, e.g. "Tue Dec  1 08:10:00 UTC 2026"; weekday must match the date. Leave empty to use the current build time (UTC+8).'
     required: false
@@ -704,7 +712,7 @@ runs:
           while [ $attempt -le $max_retries ]; do
             echo "Download attempt $attempt/$max_retries..."
             
-            if curl -L --fail --retry 3 --retry-delay 5 --connect-timeout 60 -o "$TEMP_TAR" "$OP_ZYC_COMPILER"; then
+            if curl -L --fail --retry 3 --retry-delay 5 --connect-timeout 60 --max-time 600 -o "$TEMP_TAR" "$OP_ZYC_COMPILER"; then
                 echo "Download successful."
                 download_success=true
                 break
@@ -872,11 +880,11 @@ runs:
         # Install bindgen via cargo (no full rustc needed)
         set -euo pipefail
         echo "::group::Install bindgen only (no rustc)"
-        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+        curl --proto '=https' --tlsv1.2 --connect-timeout 30 --max-time 300 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
         source $HOME/.cargo/env
         
         # Install bindgen CLI only (~50-100MB total)
-        cargo install bindgen-cli --version 0.69.5
+        timeout 30m cargo install bindgen-cli --version 0.69.5
         
         BINDGEN=$(which bindgen)
         BINDGEN_BIN=$(dirname $BINDGEN)
@@ -901,6 +909,7 @@ runs:
 
     - name: Restore ccache cache
       id: restore-ccache-cache
+      continue-on-error: true
       uses: ./action-source/.github/actions/cache/restore
       if: ${{ inputs.clean == 'false' }}
       with:
@@ -988,7 +997,7 @@ runs:
           sha=$(git get-tar-commit-id < <(gzip -dc "$archive") 2>/dev/null) || sha=""
           [[ -z "$expected" || "$sha" == "$expected" ]] || return 1
           mkdir -p "$SUSFS_FOLDER" || return 1
-          tar -I "pigz -p $(nproc 2>/dev/null || echo 4) -b 256" -x --record-size=1M \
+          timeout 10m tar -I "pigz -p $(nproc 2>/dev/null || echo 4) -b 256" -x --record-size=1M \
             -f "$archive" -C "$SUSFS_FOLDER" --strip-components=1 --no-same-owner || return 1
 
           # Git archives store the commit in a PAX header and give files its timestamp.
@@ -1034,7 +1043,7 @@ runs:
           while [ $attempt -le $max_attempts ]; do
               echo " Attempt $attempt/$max_attempts: High-speed fetch for $repo_name ($branch)"
               
-              if aria2c -x16 -s16 -j16 -k1M --retry-wait=2 --max-tries=5 -d "/dev/shm" -o "$archive_name" --allow-overwrite=true "${aria2_headers[@]}" $aria_log_flags "$download_url"; then
+              if timeout 15m aria2c -x16 -s16 -j16 -k1M --retry-wait=2 --max-tries=5 -d "/dev/shm" -o "$archive_name" --allow-overwrite=true "${aria2_headers[@]}" $aria_log_flags "$download_url"; then
                   if extract_susfs_archive "$shm_path"; then
                       echo "✅ Success: $repo_name synced"
                       rm -f "$shm_path"
@@ -1070,7 +1079,7 @@ runs:
             echo "🔄 Attempt $attempt/$max_attempts: cloning $url ($branch)${depth:+ [depth=$depth]}"
             
             # Clone with dynamic args
-            git clone "${clone_args[@]}" "$url" "$dir" && {
+            timeout 15m git clone "${clone_args[@]}" "$url" "$dir" && {
               echo "✅ Success"
               return 0
             }
@@ -1084,7 +1093,16 @@ runs:
           return 1
         }
         
-        retry_clone "https://github.com/WildKernels/kernel_patches.git" "main" "1"
+        patches_sha="${{ inputs.kernel_patches_sha }}"
+        if [[ -n "$patches_sha" ]]; then
+          if [[ ! -s "$KERNEL_PATCHES_FOLDER/.wild-upstream-sha" || "$(cat "$KERNEL_PATCHES_FOLDER/.wild-upstream-sha")" != "$patches_sha" ]]; then
+            echo "::error::kernel_patches snapshot does not match $patches_sha"
+            exit 1
+          fi
+          echo "Using shared kernel_patches snapshot $patches_sha"
+        else
+          retry_clone "https://github.com/WildKernels/kernel_patches.git" "main" "1"
+        fi
 
         if [ "${{ env.OP_SUSFS }}" = true ]; then
           echo "Using SUSFS branch/commit: $SUSFS_BRANCH"
@@ -1108,7 +1126,15 @@ runs:
             return 1
           }
 
-          if [[ "$SUSFS_KERNEL_BRANCH" == "gki-android17-6.18" ]] && github_mirror_hit; then
+          if [[ -n "$patches_sha" ]]; then
+            SUSFS_COMMIT_SHA=$(cat "$SUSFS_FOLDER/.wild-upstream-sha")
+            if [[ "$SUSFS_COMMIT_SHA" != "$SUSFS_BRANCH" ]]; then
+              echo "::error::SUSFS snapshot does not match $SUSFS_BRANCH"
+              exit 1
+            fi
+            SUSFS_COMMIT_DATE=$(date -u -r "$SUSFS_FOLDER/kernel_patches/include/linux/susfs.h" '+%Y-%m-%d %H:%M:%S %z')
+            echo "Using shared SUSFS snapshot $SUSFS_COMMIT_SHA"
+          elif [[ "$SUSFS_KERNEL_BRANCH" == "gki-android17-6.18" ]] && github_mirror_hit; then
             echo "✅ SUSFS synced from toolchain-cache ($SUSFS_COMMIT_SHA)"
           elif [[ "$SUSFS_BRANCH" =~ ^[0-9a-f]{40}$ || "$SUSFS_KERNEL_BRANCH" == "gki-android17-6.18" ]]; then
             echo "Fetching SUSFS ref $SUSFS_BRANCH from $SUSFS_REPO"
@@ -1143,7 +1169,7 @@ runs:
           SUSFS_ARCHIVE="susfs_${SUSFS_BRANCH}.tar.gz"
           CACHE_OK=false
           for ATTEMPT in 1 2 3; do
-            if aria2c -x16 -s16 -k1M --retry-wait=5 --max-tries=10 --allow-overwrite=true \
+            if timeout 15m aria2c -x16 -s16 -k1M --retry-wait=5 --max-tries=10 --allow-overwrite=true \
                  -d "/dev/shm" -o "$SUSFS_ARCHIVE" "$SUSFS_CACHE_URL"; then
               if extract_susfs_archive "/dev/shm/$SUSFS_ARCHIVE"; then
                 echo "✅ SUSFS synced from toolchain-cache (aria2c)"
@@ -1504,9 +1530,7 @@ runs:
         cd ..
         
         echo "Add SukiSU-Nova Configuration Settings"
-        cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
-        CONFIG_KSU=y
-        EOF
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" -e KSU
         
         echo "SukiSU-Nova" >> "${ARTIFACTS_FOLDER}/${OP_MODEL}_${OP_OS_VERSION}.txt"
         echo "$KSU_VERSION" >> "${ARTIFACTS_FOLDER}/${OP_MODEL}_${OP_OS_VERSION}.txt"
@@ -1527,7 +1551,13 @@ runs:
         if [ -z "$KSU_INPUT" ]; then
           KSU_INPUT="main"
         fi
-        curl --fail --location --proto '=https' -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s "$KSU_INPUT"
+        setup_file="$GITHUB_WORKSPACE/upstream/bakasu-setup.sh"
+        if [[ -s "$setup_file" ]]; then
+          bash "$setup_file" "$KSU_INPUT"
+        else
+          curl --fail --location --proto '=https' --connect-timeout 30 --max-time 120 --retry 3 -sS \
+            "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s "$KSU_INPUT"
+        fi
         git submodule update --init --recursive || true
 
         # 内核侧 KernelSU 检出到官方最新上传 Manager 构建的同一提交
@@ -1565,10 +1595,9 @@ runs:
         cd ..
         
         echo "Add BakaSU Configuration Settings"
-        cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
-        CONFIG_KSU=y
-        CONFIG_KSU_FULL_NAME_FORMAT="%TAG_NAME%-%COMMIT_SHA%@%REPO_NAME%"
-        EOF
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+          -e KSU \
+          --set-str KSU_FULL_NAME_FORMAT "%TAG_NAME%-%COMMIT_SHA%@%REPO_NAME%"
         
         echo "BakaSU" >> "${ARTIFACTS_FOLDER}/${OP_MODEL}_${OP_OS_VERSION}.txt"
         echo "$KSU_VERSION" >> "${ARTIFACTS_FOLDER}/${OP_MODEL}_${OP_OS_VERSION}.txt"
@@ -1639,7 +1668,6 @@ runs:
           echo "::error::SUSFS Inline 需要设备配置启用 SUSFS"
           exit 1
         fi
-        HOOK_CONFIG="CONFIG_KSU_HOOK_SUSFS_INLINE=y"
         # 6.12 树上 drivers/kernelsu/include 的 -I 未生效（klog.h / arch.h / util.h
         # 走 "klog.h" 形式引用会 fatal error not found），而 -I$(KSU_KERNEL_DIR)
         # 本身是可用的。把 include/ 下的头文件在驱动根目录补一层同名软链，
@@ -1657,11 +1685,10 @@ runs:
         if ! grep -q 'source "drivers/kernelsu/Kconfig"' "$DRIVER_DIR/Kconfig"; then
           sed -i "/endmenu/i source \"drivers/kernelsu/Kconfig\"" "$DRIVER_DIR/Kconfig"
         fi
-        cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
-        CONFIG_KSU=y
-        CONFIG_KALLSYMS_ALL=y
-        $HOOK_CONFIG
-        EOF
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+          -e KSU \
+          -e KALLSYMS_ALL \
+          -e KSU_HOOK_SUSFS_INLINE
 
         # 将 FinaSU 官方管理器签名证书注入内核第二信任槽（EXPECTED_SIZE2/HASH2）。
         # 不注入时内核仅信任上游 KernelSU 默认槽，官方 KernelSU 管理器会抢占
@@ -2054,28 +2081,27 @@ runs:
         echo "✅ SUSFS patches applied"
         
         echo "Add SUSFS Configuration Settings"
-        cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
-        CONFIG_KSU_SUSFS=y
-        CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT=y
-        CONFIG_KSU_SUSFS_SUS_PATH=y
-        CONFIG_KSU_SUSFS_SUS_MOUNT=y
-        CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y
-        CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT=y
-        CONFIG_KSU_SUSFS_SUS_KSTAT=y
-        CONFIG_KSU_SUSFS_SUS_OVERLAYFS=n
-        CONFIG_KSU_SUSFS_TRY_UMOUNT=y
-        CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT=y
-        CONFIG_KSU_SUSFS_SPOOF_UNAME=y
-        CONFIG_KSU_SUSFS_ENABLE_LOG=y
-        CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
-        CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
-        CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
-        CONFIG_KSU_SUSFS_SUS_MAP=y
-        CONFIG_KSU_SUSFS_SUS_SU=n
-        EOF
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+          -e KSU_SUSFS \
+          -e KSU_SUSFS_HAS_MAGIC_MOUNT \
+          -e KSU_SUSFS_SUS_PATH \
+          -e KSU_SUSFS_SUS_MOUNT \
+          -e KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT \
+          -e KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT \
+          -e KSU_SUSFS_SUS_KSTAT \
+          -d KSU_SUSFS_SUS_OVERLAYFS \
+          -e KSU_SUSFS_TRY_UMOUNT \
+          -e KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT \
+          -e KSU_SUSFS_SPOOF_UNAME \
+          -e KSU_SUSFS_ENABLE_LOG \
+          -e KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+          -e KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+          -e KSU_SUSFS_OPEN_REDIRECT \
+          -e KSU_SUSFS_SUS_MAP \
+          -d KSU_SUSFS_SUS_SU
 
         if [ "$SU_PRIORITY_KCONFIG" = "1" ]; then
-          echo "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y" >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
+          "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" -e KSU_SUSFS_PRIORITY_UID_FILTER
         fi
         
         echo "::endgroup::"
@@ -2103,10 +2129,33 @@ runs:
         echo "::group::Add BBG LSM"
         cd "$KERNEL_PLATFORM_FOLDER"
         echo "Adding BBG..."
-        if ! wget -O- https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh | bash -s main; then
-          echo "::warning::BBG setup script failed, continuing anyway"
+        bbg_setup_prefetched="$GITHUB_WORKSPACE/upstream/bbg-setup.sh"
+        if [ -n "$bbg_setup_prefetched" ] && [ -f "$bbg_setup_prefetched" ]; then
+          bbg_setup_file="$bbg_setup_prefetched"
+          echo "✅ Using prefetched BBG setup.sh ($bbg_setup_file)"
+        else
+          bbg_setup_url="https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh"
+          bbg_setup_file="$(mktemp)"
+          bbg_setup_ok=0
+          for attempt in 1 2 3 4 5; do
+            if curl -fsSL --proto '=https' --connect-timeout 30 --max-time 120 "$bbg_setup_url" -o "$bbg_setup_file" \
+               && [ -s "$bbg_setup_file" ] && head -n 1 "$bbg_setup_file" | grep -q '^#!'; then
+              bbg_setup_ok=1
+              break
+            fi
+            echo "::warning::BBG setup.sh download failed (attempt $attempt/5); backing off..."
+            sleep $(( attempt * 5 + RANDOM % 6 ))
+          done
+          if [ "$bbg_setup_ok" != 1 ]; then
+            echo "::error::Failed to download BBG setup.sh after 5 attempts"
+            exit 1
+          fi
         fi
-        echo "CONFIG_BBG=y" >> common/arch/arm64/configs/gki_defconfig
+        bash "$bbg_setup_file" main
+        if [ "$bbg_setup_file" != "$bbg_setup_prefetched" ]; then
+          rm -f "$bbg_setup_file"
+        fi
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" -e BBG
         sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' common/security/Kconfig
         
         case "$OP_BRANCH" in
@@ -2142,6 +2191,22 @@ runs:
           echo "Kernel >= $MIN_VERSION, skipping ptrace patch"
         fi
         
+        # ZyC clang 19.0.0git hashes __counted_by__ (genksyms), while the GKI
+        # reference compiler does not: on affected sm8750 trees this changes
+        # icc_* CRCs (struct icc_path reqs[] __counted_by(num_nodes)).
+        # Disable the attribute there to restore reference CRCs.
+        if [ "${OP_BRANCH:-}" = "wild/sm8750" ] && [ -n "${OP_ZYC_COMPILER:-}" ]; then
+          case "${KERNEL_FULL_VER:-}" in
+            android15-6.6.30|android15-6.6.56|android15-6.6.57)
+              countedby_hdr="include/linux/compiler_attributes.h"
+              if grep -q '^#if __has_attribute(__counted_by__)$' "$countedby_hdr"; then
+                sed -i 's|^#if __has_attribute(__counted_by__)$|#if 0 /* Wild: disable for ZyC/GKI CRC parity */|' "$countedby_hdr"
+                echo "✅ Disabled __counted_by__ (${KERNEL_FULL_VER}) for GKI CRC parity"
+              fi
+              ;;
+          esac
+        fi
+
         if [ "$OP_HMBIRD" = true ]; then
           echo "Patching hmbird!"
           HMBIRD_MODEL=$(echo "$OP_MODEL" | sed 's/-[0-9]\+\.[0-9]\+\.[0-9]\+$//')
@@ -2293,20 +2358,16 @@ runs:
         python3 "$GITHUB_WORKSPACE/scripts/oneplus_compat/apply_usbadb_gate.py" \
           "$COMMON_KERNEL_FOLDER" "$KSU_FOLDER" "$KERNEL_PATCHES_FOLDER"
 
-        cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
-        CONFIG_USBADB_GATE=y
-        EOF
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" -e USBADB_GATE
 
         case "$OP_BRANCH" in
           wild/sm*)
-            printf 'CONFIG_USBADB_GATE_UDC_STATE="%s"\n' \
-                "/sys/class/udc/a600000.dwc3/state" \
-                >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
+            "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+              --set-str USBADB_GATE_UDC_STATE "/sys/class/udc/a600000.dwc3/state"
           ;;
           *)
-            printf 'CONFIG_USBADB_GATE_UDC_STATE="%s"\n' \
-                "/sys/class/udc/11200000.usb/state" \
-                >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
+            "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+              --set-str USBADB_GATE_UDC_STATE "/sys/class/udc/11200000.usb/state"
           ;;
         esac
 
@@ -2387,7 +2448,7 @@ runs:
         echo "::group::Apply NTSync patch"
         cd "$COMMON_KERNEL_FOLDER"
         if [[ "$KERNEL_VER" == "6.18" ]] && grep -q '^config NTSYNC$' drivers/misc/Kconfig; then
-          echo "CONFIG_NTSYNC=y" >> arch/arm64/configs/gki_defconfig
+          "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" -e NTSYNC
           echo "Using in-tree NTSync"
           echo "::endgroup::"
           exit 0
@@ -2431,9 +2492,7 @@ runs:
         patch -p1 --forward < "$NTSYNC_PATCH"
         echo "Patching ntsync_base!"
         patch -p1 --forward < "$NTSYNC_FOLDER/ntsync_base.patch"
-        cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
-        CONFIG_NTSYNC=y
-        EOF
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" -e NTSYNC
         echo "✅ NTSync patch applied"
         echo "::endgroup::"
 
@@ -2459,10 +2518,9 @@ runs:
       run: |
         set -euo pipefail
         echo "Add Tmpfs Support"
-        cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
-        CONFIG_TMPFS_XATTR=y
-        CONFIG_TMPFS_POSIX_ACL=y
-        EOF
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+          -e TMPFS_XATTR \
+          -e TMPFS_POSIX_ACL
 
     - name: Add BBR
       if: ${{ env.OP_BBR == 'true' }}
@@ -2470,10 +2528,9 @@ runs:
       run: |
         set -euo pipefail
         echo "Add BBR"
-        cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
-        CONFIG_TCP_CONG_ADVANCED=y
-        CONFIG_TCP_CONG_BBR=y
-        EOF
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+          -e TCP_CONG_ADVANCED \
+          -e TCP_CONG_BBR
 
     - name: Apply BBRv3
       if: ${{ env.OP_BBR3 == 'true' }}
@@ -2482,10 +2539,9 @@ runs:
         set -euo pipefail
         echo "::group::Apply BBRv3 patches"
         cd "$COMMON_KERNEL_FOLDER"
-        cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
-        CONFIG_TCP_CONG_ADVANCED=y
-        CONFIG_TCP_CONG_BBR3=y
-        EOF
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+          -e TCP_CONG_ADVANCED \
+          -e TCP_CONG_BBR3
         patch -p1 < "$KERNEL_PATCHES_FOLDER/common/bbrv3/0001-net-tcp-backport-BBRv3-to-$ANDROID_VER-$KERNEL_VER.patch"
         
         if [ "${{ env.ANDROID_VER }}" = "android12" ] && [ "${{ env.KERNEL_VER }}" = "5.10" ]; then
@@ -2504,13 +2560,12 @@ runs:
       run: |
         set -euo pipefail
         echo "Enable Important Net Schedulers (qdisc)"
-        cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
-        CONFIG_NET_SCH_FQ=y
-        CONFIG_NET_SCH_FQ_CODEL=y
-        CONFIG_NET_SCH_CAKE=y
-        CONFIG_NET_SCH_PIE=y
-        CONFIG_NET_SCH_FQ_PIE=y
-        EOF
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+          -e NET_SCH_FQ \
+          -e NET_SCH_FQ_CODEL \
+          -e NET_SCH_CAKE \
+          -e NET_SCH_PIE \
+          -e NET_SCH_FQ_PIE
 
     - name: Add TTL Target Support
       if: ${{ env.OP_TTL == 'true' }}
@@ -2518,11 +2573,10 @@ runs:
       run: |
         set -euo pipefail
         echo "Add TTL Target Support"
-        cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
-        CONFIG_IP_NF_TARGET_TTL=y
-        CONFIG_IP6_NF_TARGET_HL=y
-        CONFIG_IP6_NF_MATCH_HL=y
-        EOF
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+          -e IP_NF_TARGET_TTL \
+          -e IP6_NF_TARGET_HL \
+          -e IP6_NF_MATCH_HL
 
     - name: Add IP SET & IPv6_NAT Support
       if: ${{ env.OP_IP_SET == 'true' }}
@@ -2531,38 +2585,29 @@ runs:
         set -euo pipefail
         echo "Add IP SET & IPv6_NAT Support"
         cd "$COMMON_KERNEL_FOLDER"
-        KERNEL_VERSION="${{ env.KERNEL_VER }}"
-        
-        if [[ "$KERNEL_VERSION" == "6.12" || "$KERNEL_VERSION" == "6.18" ]] || [[ "$OP_BRANCH" == wild/mt* ]]; then
-          echo "::debug::Skipping CONFIG_BPF_STREAM_PARSER for $KERNEL_VERSION / $OP_BRANCH"
-        else
-          echo "CONFIG_BPF_STREAM_PARSER=y" >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
-        fi
-        
-        cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
-        CONFIG_IP_SET=y
-        CONFIG_IP_SET_MAX=65534
-        CONFIG_IP_SET_BITMAP_IP=y
-        CONFIG_IP_SET_BITMAP_IPMAC=y
-        CONFIG_IP_SET_BITMAP_PORT=y
-        CONFIG_IP_SET_HASH_IP=y
-        CONFIG_IP_SET_HASH_IPMARK=y
-        CONFIG_IP_SET_HASH_IPPORT=y
-        CONFIG_IP_SET_HASH_IPPORTIP=y
-        CONFIG_IP_SET_HASH_IPPORTNET=y
-        CONFIG_IP_SET_HASH_IPMAC=y
-        CONFIG_IP_SET_HASH_MAC=y
-        CONFIG_IP_SET_HASH_NETPORTNET=y
-        CONFIG_IP_SET_HASH_NET=y
-        CONFIG_IP_SET_HASH_NETNET=y
-        CONFIG_IP_SET_HASH_NETPORT=y
-        CONFIG_IP_SET_HASH_NETIFACE=y
-        CONFIG_IP_SET_LIST_SET=y
-        CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
-        CONFIG_NETFILTER_XT_SET=y
-        CONFIG_IP6_NF_NAT=y
-        CONFIG_IP6_NF_TARGET_MASQUERADE=y
-        EOF
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+          -e IP_SET \
+          --set-val IP_SET_MAX 65534 \
+          -e IP_SET_BITMAP_IP \
+          -e IP_SET_BITMAP_IPMAC \
+          -e IP_SET_BITMAP_PORT \
+          -e IP_SET_HASH_IP \
+          -e IP_SET_HASH_IPMARK \
+          -e IP_SET_HASH_IPPORT \
+          -e IP_SET_HASH_IPPORTIP \
+          -e IP_SET_HASH_IPPORTNET \
+          -e IP_SET_HASH_IPMAC \
+          -e IP_SET_HASH_MAC \
+          -e IP_SET_HASH_NETPORTNET \
+          -e IP_SET_HASH_NET \
+          -e IP_SET_HASH_NETNET \
+          -e IP_SET_HASH_NETPORT \
+          -e IP_SET_HASH_NETIFACE \
+          -e IP_SET_LIST_SET \
+          -e NETFILTER_XT_MATCH_ADDRTYPE \
+          -e NETFILTER_XT_SET \
+          -e IP6_NF_NAT \
+          -e IP6_NF_TARGET_MASQUERADE
 
     - name: Ensure devtmpfs for first-stage mount
       shell: bash
@@ -2576,7 +2621,7 @@ runs:
       # Exec format error、声卡反复 probe defer 等功能性故障。
       run: |
         set -euo pipefail
-        echo "CONFIG_DEVTMPFS=y" >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" -e DEVTMPFS
 
     - name: Add Droidspaces support
       shell: bash
@@ -2625,18 +2670,17 @@ runs:
         echo "Patch to fix kernel panic caused by oplus_bsp_midas"
         patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/droidspaces/0001-Return-ghost-task-if-task-is-null-and-is-requested-b.patch"
         
-        cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
-        CONFIG_SYSVIPC=y
-        CONFIG_DEVTMPFS=y
-        CONFIG_PID_NS=y
-        CONFIG_POSIX_MQUEUE=y
-        CONFIG_IP_NF_TARGET_REJECT=y
-        CONFIG_IP6_NF_TARGET_REJECT=y
-        CONFIG_NETFILTER_XT_TARGET_LOG=y
-        CONFIG_NETFILTER_XT_MATCH_RECENT=y
-        CONFIG_USER_NS=y
-        CONFIG_MACVLAN=y
-        EOF
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+          -e SYSVIPC \
+          -e DEVTMPFS \
+          -e PID_NS \
+          -e POSIX_MQUEUE \
+          -e IP_NF_TARGET_REJECT \
+          -e IP6_NF_TARGET_REJECT \
+          -e NETFILTER_XT_TARGET_LOG \
+          -e NETFILTER_XT_MATCH_RECENT \
+          -e USER_NS \
+          -e MACVLAN
 
         if [ "${{ env.OP_RUST_BUILD }}" = "true" ]; then
           echo "Add IPC NS missing symbols for rust binder"
@@ -2700,8 +2744,7 @@ runs:
             sed -i '/#include <linux\/kprobes.h>/a #include <linux/seq_file.h>' "$REKERNEL_DRIVER_DIR/rekernel_binder.c"
 
           # Enable in defconfig (idempotent)
-          grep -q '^CONFIG_REKERNEL=y$' "$DEFCONFIG" || echo "CONFIG_REKERNEL=y" >> "$DEFCONFIG"
-          grep -q '^CONFIG_REKERNEL_NETWORK=y$' "$DEFCONFIG" || echo "CONFIG_REKERNEL_NETWORK=y" >> "$DEFCONFIG"
+          "$COMMON_KERNEL_FOLDER/scripts/config" --file "$DEFCONFIG" -e REKERNEL -e REKERNEL_NETWORK
         ); then
           echo "✅ Re-Kernel driver integrated (CONFIG_REKERNEL=y, CONFIG_REKERNEL_NETWORK=y)"
           echo "::endgroup::"
@@ -2749,7 +2792,7 @@ runs:
 
         # Enable in defconfig (idempotent)
         if ! grep -q '^CONFIG_NOMOUNT=y' "$DEFCONFIG"; then
-          echo "CONFIG_NOMOUNT=y" >> "$DEFCONFIG"
+          "$COMMON_KERNEL_FOLDER/scripts/config" --file "$DEFCONFIG" -e NOMOUNT
         else
           echo "CONFIG_NOMOUNT=y already present, skipping"
         fi
@@ -2763,13 +2806,12 @@ runs:
       run: |
         set -euo pipefail
         echo "Add Build based configs"
-        cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
-        CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y
-        CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3=n
-        CONFIG_OPTIMIZE_INLINING=y
-        CONFIG_FRAME_WARN=0
-        CONFIG_TRACEPOINTS=y
-        EOF
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+          -e CC_OPTIMIZE_FOR_PERFORMANCE \
+          -d CC_OPTIMIZE_FOR_PERFORMANCE_O3 \
+          -e OPTIMIZE_INLINING \
+          --set-val FRAME_WARN 0 \
+          -e TRACEPOINTS
 
     - name: Add RUST build configs
       shell: bash
@@ -2777,10 +2819,9 @@ runs:
       run: |
         set -euo pipefail
         echo "Add Build based configs"
-        cat >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" <<EOF
-        CONFIG_ANDROID_BINDER_IPC_RUST=m
-        CONFIG_RUST=y
-        EOF
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" \
+          -m ANDROID_BINDER_IPC_RUST \
+          -e RUST
 
     - name: Save Build Metadata
       id: save_metadata
@@ -2876,7 +2917,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        echo "Apply Fake config.gz patch"
+        echo "::group::Applying Fake config.gz patch"
         cd "$COMMON_KERNEL_FOLDER"
         patch -p1 < "$KERNEL_PATCHES_FOLDER/common/fake_config.patch"
         
@@ -2892,12 +2933,13 @@ runs:
         
         CONFIG_STRING="${OPTIONS[*]:-}"
         echo "CONFIG_FAKE_DISABLE=${CONFIG_STRING}" >> $GITHUB_ENV
+        echo "::endgroup::"
     
     - name: Disable Vendor / Kernel Modules
       shell: bash
       run: |
         set -euo pipefail
-        echo "Disabling Vendor / Kernel Modules"
+        echo "::group::Disabling Vendor / Kernel Modules"
         cd "$COMMON_KERNEL_FOLDER"
 
         # Define modules that MUST NEVER be blacklisted
@@ -2947,7 +2989,7 @@ runs:
 
         echo "Disabling following kernel modules: ${RESULT_LIST}"
         
-        echo "CONFIG_DEBLOAT_VENDOR_MODULES=${RESULT_LIST}" >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" --set-str DEBLOAT_VENDOR_MODULES "${RAW_JOINED:-}"
 
         KERNEL_VERSION="${{ env.KERNEL_VER }}"
         MIN_VERSION="5.16"
@@ -2956,6 +2998,8 @@ runs:
         else
           patch -p1 < "$KERNEL_PATCHES_FOLDER/common/vendor_modules/0001-Support-conditional-vendor-modules-blacklisting-6.1-and-above.patch"
         fi
+
+        echo "::endgroup::"
 
     - name: Skip BTF when libelf is unavailable
       shell: bash
@@ -2972,7 +3016,7 @@ runs:
         echo "libelf unavailable; disabling CONFIG_DEBUG_INFO_BTF for this build"
         DEFCONFIG="$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
         sed -i '/^CONFIG_DEBUG_INFO_BTF/d' "$DEFCONFIG"
-        printf 'CONFIG_DEBUG_INFO_BTF=n\nCONFIG_DEBUG_INFO_BTF_MODULES=n\n' >> "$DEFCONFIG"
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$DEFCONFIG" -d DEBUG_INFO_BTF -d DEBUG_INFO_BTF_MODULES
 
     - name: Build Kernel
       id: build_kernel_step
@@ -3305,6 +3349,105 @@ runs:
         
         echo ""
         echo "::endgroup::"
+
+    - name: 🔎 ABI CRC check (warn-only)
+      continue-on-error: true
+      shell: bash
+      run: |
+        set -uo pipefail
+        echo "::group::ABI CRC check (warn-only)"
+
+        CHECKER=""
+        for cand in \
+          "$GITHUB_WORKSPACE/action-source/scripts/check_abi.py" \
+          "$GITHUB_WORKSPACE/scripts/check_abi.py" \
+          "${{ github.action_path }}/../../../scripts/check_abi.py"; do
+          if [ -f "$cand" ]; then
+            CHECKER="$cand"
+            break
+          fi
+        done
+        if [ -z "$CHECKER" ]; then
+          echo "::warning::scripts/check_abi.py not found; skipping ABI check"
+          echo "::endgroup::"
+          exit 0
+        fi
+
+        ENTRY="abi-${OP_MODEL}_${OP_OS_VERSION}"
+        ABI_STAGE="$(mktemp -d)"
+        ARGS=(--label "${OP_MODEL}_${OP_OS_VERSION}" --report "$ABI_STAGE/abi-check.txt" --save-candidate "$ABI_STAGE/Module.symvers")
+
+        CANDIDATE_SCOPE="vmlinux"
+        if [ "${{ inputs.debug }}" = "true" ]; then
+          CANDIDATE_SCOPE="full"
+        fi
+        if [ -s "$COMMON_KERNEL_FOLDER/out/Module.symvers" ]; then
+          ARGS+=(--candidate-symvers "$COMMON_KERNEL_FOLDER/out/Module.symvers")
+        elif [ -s "$COMMON_KERNEL_FOLDER/out/vmlinux.symvers" ]; then
+          ARGS+=(--candidate-symvers "$COMMON_KERNEL_FOLDER/out/vmlinux.symvers")
+        fi
+        ARGS+=(--candidate-scope "$CANDIDATE_SCOPE")
+
+        GKI_REF=""
+        for rel in gki/aarch64/abi.stg android/abi_gki_aarch64.stg android/abi_gki_aarch64.xml; do
+          if [ -f "$COMMON_KERNEL_FOLDER/$rel" ]; then
+            GKI_REF="$COMMON_KERNEL_FOLDER/$rel"
+            break
+          fi
+        done
+        if [ -n "$GKI_REF" ]; then
+          ARGS+=(--gki-raw "$GKI_REF")
+          if [ -f "$GKI_REF.allowed_breaks" ]; then
+            ARGS+=(--gki-allowed-breaks "$GKI_REF.allowed_breaks")
+          fi
+          # Vendor-generated android/abi_gki_aarch64.* describes this exact
+          # vendor build -> CRC-changed vs full ref. Generic
+          # gki/aarch64/abi.stg is the AOSP GKI ABI: QCOM common trees
+          # preserve those CRCs (full-ref check is clean there), but MTK
+          # BSP trees do not follow generic CRCs even in stock builds
+          # (OP-ACE-6-ULTRA/mt6993: 6316 changed vs full ref, 358 within
+          # base+oplus incl. module_layout) -> skip GKI CRC-changed for
+          # MTK generic refs; previous-release comparison remains.
+          GKI_CHANGED_SCOPE="full"
+          if [[ "$GKI_REF" != */android/abi_gki_aarch64.* && "$OP_BRANCH" == wild/mt* ]]; then
+            GKI_CHANGED_SCOPE="none"
+          fi
+          ARGS+=(--gki-changed-scope "$GKI_CHANGED_SCOPE")
+          for rel in gki/aarch64/symbols/base gki/aarch64/symbols/oplus android/abi_gki_aarch64 android/abi_gki_aarch64_oplus; do
+            if [ -f "$COMMON_KERNEL_FOLDER/$rel" ]; then
+              ARGS+=(--gki-filter-list "$COMMON_KERNEL_FOLDER/$rel")
+            fi
+          done
+        fi
+
+        # Missing prev baseline / GKI reference is folded into the
+        # checker's single summary annotation (no separate notices).
+        PREV_FILE="${{ inputs.abi_prev_symvers_dir }}/${ENTRY}/Module.symvers"
+        if [ -n "${{ inputs.abi_prev_symvers_dir }}" ] && [ -f "$PREV_FILE" ]; then
+          ARGS+=(--prev-symvers "$PREV_FILE")
+        fi
+
+        python3 "$CHECKER" check "${ARGS[@]}" || echo "::warning::ABI checker failed for ${ENTRY} (continuing)"
+
+        STAGE_FILES=()
+        [ -f "$ABI_STAGE/Module.symvers" ] && STAGE_FILES+=(Module.symvers)
+        [ -f "$ABI_STAGE/abi-check.txt" ] && STAGE_FILES+=(abi-check.txt)
+        if [ ${#STAGE_FILES[@]} -gt 0 ]; then
+          tar -czf "$ARTIFACTS_FOLDER/${ENTRY}.tar.gz" -C "$ABI_STAGE" "${STAGE_FILES[@]}"
+        fi
+        echo "::endgroup::"
+
+    - name: Upload ABI symvers
+      if: ${{ always() && !cancelled() && steps.build_kernel_step.conclusion == 'success' }}
+      continue-on-error: true
+      uses: actions/upload-artifact@v7
+      with:
+        name: abi-${{ env.OP_MODEL }}_${{ env.OP_OS_VERSION }}.tar.gz
+        path: ${{ env.ARTIFACTS_FOLDER }}/abi-${{ env.OP_MODEL }}_${{ env.OP_OS_VERSION }}.tar.gz
+        archive: false
+        compression-level: 0
+        retention-days: 7
+        if-no-files-found: warn
 
     - name: 📊 ccache Post-Build Statistics
       id: ccache_stats

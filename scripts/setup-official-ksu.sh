@@ -44,7 +44,7 @@ if ! grep -qF 'source "drivers/kernelsu/Kconfig"' "$drivers/Kconfig"; then
   printf '\nsource "drivers/kernelsu/Kconfig"\n' >> "$drivers/Kconfig"
 fi
 
-printf '\nCONFIG_KSU=y\n' >> "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
+"$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" -e KSU
 printf '%s\n' "$KSU_VARIANT" "$version" >> "$ARTIFACTS_FOLDER/${OP_MODEL}_${OP_OS_VERSION}.txt"
 {
   echo "KSU_COMMIT_SHA=$sha"
