@@ -3,5 +3,5 @@
 # autocrlf setting.
 *.sh text eol=lf
 
-# config/config is parsed line-by-line by scripts/custom_commit.sh
-config/config text eol=lf
+# configs/config is parsed line-by-line by scripts/custom_commit.sh
+configs/config text eol=lf

@@ -13,7 +13,7 @@
 #       #endif
 #   改回 ANDROID_KABI_RESERVE(1/2)。
 #
-#   较新的一加源码（如 6.6.89 A16）在同一处多插了一个 KABI 槽：
+#   较新的一加源码（如 6.6.89 C16）在同一处多插了一个 KABI 槽：
 #       ANDROID_KABI_USE(3, struct task_dma_buf_info *dmabuf_info);
 #   #else 分支也变成 USE(1, dmabuf_info) + RESERVE(2) + RESERVE(3)，
 #   整个 hunk 的上下文对不上 → patch 丢弃该 hunk 并生成 .rej，

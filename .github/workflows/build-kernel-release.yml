@@ -21,24 +21,30 @@ on:
         required: true
         type: choice
         options:
-          - A15+16
-          - A15
-          - A16
+          - ColorOS15+16+17
+          - CANARY
+          - ColorOS15+16
+          - ColorOS15
+          - ColorOS16
+          - ColorOS17
+          - android17-6.18
           - android16-6.12
           - android15-6.6
           - android14-6.1
           - android13-5.15
           - android12-5.10
-        default: A15+16
+        default: ColorOS15+16+17
       ksu_variant:
         description: 'KernelSU 变体'
         required: true
         type: choice
         options:
+          - KernelSU
+          - KernelSU-Next
           - SukiSU-Nova
           - BakaSU
           - FinaSU
-        default: FinaSU
+        default: KernelSU
       build_channel:
         description: '构建管理器通道'
         required: false
@@ -105,6 +111,7 @@ on:
 jobs:
   set-op-model:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
       device_count: ${{ steps.set-matrix.outputs.count }}
@@ -114,7 +121,11 @@ jobs:
       susfs_hash_android14_6_1:  ${{ steps.set-matrix.outputs.susfs_hash_android14_6_1 }}
       susfs_hash_android15_6_6:  ${{ steps.set-matrix.outputs.susfs_hash_android15_6_6 }}
       susfs_hash_android16_6_12: ${{ steps.set-matrix.outputs.susfs_hash_android16_6_12 }}
+      susfs_hash_android17_6_18: ${{ steps.set-matrix.outputs.susfs_hash_android17_6_18 }}
       ksu_resolved_hash:    ${{ steps.set-matrix.outputs.ksu_resolved_hash }}
+      kernel_patches_resolved_hash: ${{ steps.set-matrix.outputs.kernel_patches_resolved_hash }}
+      susfs_refs: ${{ steps.set-matrix.outputs.susfs_refs }}
+      ksu_repo_url: ${{ steps.set-matrix.outputs.ksu_repo_url }}
       ksu_options_normalized: ${{ steps.set-matrix.outputs.ksu_options_normalized }}
       susfs_base_version: ${{ steps.set-matrix.outputs.susfs_base_version }}
     env:
@@ -125,8 +136,8 @@ jobs:
         with:
           sparse-checkout: |
             configs/
-            config/
             scripts/
+            .github/canary-models.txt
           sparse-checkout-cone-mode: false
 
       - name: 🔍 Generate build matrix
@@ -137,23 +148,14 @@ jobs:
           echo "::group::Matrix generation"
           
           input="${{ github.event.inputs.op_model }}"
+          if [[ "$input" == CANARY && "${{ inputs.release_type }}" != Actions ]]; then
+            echo "::error::CANARY only supports release_type=Actions."
+            exit 1
+          fi
           ksu_variant="${{ github.event.inputs.ksu_variant }}"
-          # 固定默认分支：SukiSU-Nova→builtin（内置 SUSFS）、BakaSU→main
-          case "$ksu_variant" in
-            SukiSU-Nova)
-              ksu_hash="builtin"
-              ;;
-            BakaSU)
-              ksu_hash="main"
-              ;;
-            FinaSU)
-              ksu_hash="master"
-              ;;
-            *)
-              echo "::error::Unsupported KernelSU variant: $ksu_variant (supported: SukiSU-Nova, BakaSU, FinaSU)"
-              exit 1
-              ;;
-          esac
+          source scripts/ksu_variant.sh "$ksu_variant"
+          ksu_hash="$KSU_BRANCH"
+          echo "ksu_repo_url=$KSU_REPO_URL" >> "$GITHUB_OUTPUT"
 
           ksu_options_normalized=$(jq -nc --arg type "$ksu_variant" --arg hash "$ksu_hash" '[{"type":$type,"hash":$hash}]')
           
@@ -175,24 +177,66 @@ jobs:
           jq_filter="."
           
           case "$input" in
-            A15+16)
-              jq_filter="map(select(.os_version == \"A15\" or .os_version == \"A16\"))"
+            CANARY)
+              echo "🌙 Canary mode: one device per full kernel version"
+              python3 - <<'PYEOF'
+          import json
+          import sys
+          from pathlib import Path
+
+          def full_version(device):
+              kernel = device["model"].rsplit("-", 1)[-1]
+              return f'{device["android_version"]}-{kernel}'
+
+          matrix = Path("matrix.json")
+          devices = json.loads(matrix.read_text())
+          versions = {full_version(d) for d in devices}
+          selected = {}
+          for line in Path(".github/canary-models.txt").read_text().splitlines():
+              line = line.strip()
+              if not line or line.startswith("#"):
+                  continue
+              parts = line.split()
+              if len(parts) != 3:
+                  sys.exit(f"::error::Malformed canary entry: {line!r}")
+              version, model, os_version = parts
+              if version in selected:
+                  sys.exit(f"::error::Duplicate canary version: {version}")
+              hits = [d for d in devices if d["model"] == model and d["os_version"] == os_version]
+              if len(hits) != 1 or full_version(hits[0]) != version:
+                  sys.exit(f"::error::Expected one matching config for {line!r}. Update .github/canary-models.txt")
+              selected[version] = hits[0]
+              print(f"  canary: {version} -> {model} ({os_version})")
+          missing = versions - selected.keys()
+          if missing:
+              sys.exit(f"::error::Missing versions in .github/canary-models.txt: {', '.join(sorted(missing))}")
+          matrix.write_text(json.dumps(list(selected.values()), indent=2))
+          print(f"Canary representatives selected: {len(selected)}")
+          PYEOF
               ;;
-            A15)
-              jq_filter="map(select(.os_version == \"A15\"))"
+            ColorOS15+16+17|C15+16+17)
+              jq_filter='map(select(.os_version == "C15" or .os_version == "C16" or .os_version == "C17"))'
               ;;
-            A16)
-              jq_filter="map(select(.os_version == \"A16\"))"
+            ColorOS15+16|C15+16)
+              jq_filter="map(select(.os_version == \"C15\" or .os_version == \"C16\"))"
+              ;;
+            ColorOS15|C15)
+              jq_filter="map(select(.os_version == \"C15\"))"
+              ;;
+            ColorOS16|C16)
+              jq_filter="map(select(.os_version == \"C16\"))"
+              ;;
+            ColorOS17|C17)
+              jq_filter='map(select(.os_version == "C17"))'
               ;;
             android*-*.*)
               # Extract android version and kernel version
               IFS='-' read -r av kv <<< "$input"
               
-              # Build android*-* only for A15 and A16
-              jq_filter="map(select(.os_version == \"A15\" or .os_version == \"A16\")) | map(select(.android_version == \"$av\" and .kernel_version == \"$kv\"))"
+              jq_filter="map(select(.os_version == \"C15\" or .os_version == \"C16\" or .os_version == \"C17\")) | map(select(.android_version == \"$av\" and .kernel_version == \"$kv\"))"
               
               echo "ℹ️  Android-Kernel filter applied: $av-$kv"
-              echo "   Restricted to: A15 and A16 only"
+              echo "   Restricted to: ColorOS15, ColorOS16 and ColorOS17"
               ;;
             *)
               echo "::warning::Unknown input '$input'. Using empty filter."
@@ -205,7 +249,7 @@ jobs:
           
           filtered=$(echo "$filtered" | jq '
             sort_by(
-              (.os_version | gsub("A"; "") | tonumber) * -1,
+              (.os_version | sub("^C"; "") | tonumber) * -1,
               .model
             )
           ')
@@ -240,9 +284,7 @@ jobs:
           ksu_type=$(echo "$ksu_options_normalized" | jq -r '.[0].type')
           ksu_ref=$(echo "$ksu_options_normalized" | jq -r '.[0].hash')
           
-          # SukiSU 已迁至 nya（Forgejo），ref 用 git ls-remote 解析；
-          # BakaSU/FinaSU 仍在 GitHub，沿用 GraphQL 校验。
-          SUKISU_REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git"
+          # SukiSU 使用 Forgejo，其余变体使用 GitHub GraphQL。
           HEAD_REF="refs/heads/${ksu_ref}"
           TAG_REF="refs/tags/${ksu_ref}"
 
@@ -253,7 +295,7 @@ jobs:
             else
               for ATTEMPT in 1 2 3; do
                 # 优先级：分支 > 解引用后的标签（附注标签）> 标签本身
-                REFS=$(git ls-remote "$SUKISU_REPO_URL" "$HEAD_REF" "${TAG_REF}^{}" "$TAG_REF" 2>/dev/null || true)
+                REFS=$(git ls-remote "$KSU_REPO_URL.git" "$HEAD_REF" "${TAG_REF}^{}" "$TAG_REF" 2>/dev/null || true)
                 resolved_sha=$(printf '%s\n' "$REFS" | awk -v h="$HEAD_REF" -v p="${TAG_REF}^{}" -v t="$TAG_REF" '
                   $2 == h && !hb { hb = $1 }
                   $2 == p && !pt { pt = $1 }
@@ -270,16 +312,8 @@ jobs:
               exit 1
             fi
           else
-            if [ "$ksu_type" == "BakaSU" ]; then
-              KSU_REPO_OWNER="Baka-SU"
-              KSU_REPO_NAME="BakaSU"
-            elif [ "$ksu_type" == "FinaSU" ]; then
-              KSU_REPO_OWNER="LyraVoid"
-              KSU_REPO_NAME="FinaSU"
-            else
-              echo "::error::Unsupported KernelSU variant: $ksu_type"
-              exit 1
-            fi
+            KSU_REPO_OWNER="${KSU_REPO%/*}"
+            KSU_REPO_NAME="${KSU_REPO#*/}"
 
             QUERY='query($owner: String!, $name: String!, $headRef: String!, $tagRef: String!, $objRef: String!) {
               repository(owner: $owner, name: $name) {
@@ -354,19 +388,33 @@ jobs:
           echo "BBG override: $bbg"
           echo "Network enhancement override: $net"
 
+          # kernel_patches hash fetch (resolved once; the snapshot itself is
+          # prepared by prepare_upstream_sources so every leg uses identical bytes)
+          KERNEL_PATCHES_REPO_URL="https://github.com/WildKernels/kernel_patches.git"
+          kernel_patches_resolved_hash=""
+          for attempt in 1 2 3; do
+            if resolved_line=$(timeout 60 git ls-remote "$KERNEL_PATCHES_REPO_URL" refs/heads/main 2>/dev/null); then
+              kernel_patches_resolved_hash=$(awk 'NR==1 {print $1}' <<<"$resolved_line")
+              if [[ "$kernel_patches_resolved_hash" =~ ^[0-9a-f]{40}$ ]]; then
+                break
+              fi
+            fi
+            kernel_patches_resolved_hash=""
+            echo "::warning::kernel_patches ls-remote failed (attempt $attempt/3); retrying..."
+            sleep $(( attempt * 5 ))
+          done
+          if [ -z "$kernel_patches_resolved_hash" ]; then
+            echo "::error::Could not resolve WildKernels/kernel_patches main"
+            exit 1
+          fi
+          echo "  ✅ Resolved: WildKernels/kernel_patches/main → $kernel_patches_resolved_hash"
+          echo "kernel_patches_resolved_hash=$kernel_patches_resolved_hash" >> "$GITHUB_OUTPUT"
+
           # SUSFS hash fetch
           GITLAB_PROJECT_PATH="simonpunk/susfs4ksu"
           
-          declare -A default_branches=(
-            ["android12-5.10"]="gki-android12-5.10"
-            ["android13-5.15"]="gki-android13-5.15"
-            ["android14-6.1"]="gki-android14-6.1"
-            ["android15-6.6"]="gki-android15-6.6"
-            ["android16-6.12"]="gki-android16-6.12"
-          )
-
           # 与自定义构建一致：固定使用 susfs4ksu 对应 GKI 分支的最新提交
-          # （config/config 锁定具体提交时改用锁定的 hash）
+          # （configs/config 锁定具体提交时改用锁定的 hash）
           mapfile -t active_keys < <(
             echo "$merged_matrix" \
               | jq -r '.[] | select(.susfs == true) | "\(.android_version)-\(.kernel_version)"' \
@@ -375,28 +423,45 @@ jobs:
 
           echo "🔍 Resolving SUSFS hashes for: ${active_keys[*]:-none}"
 
-          # config/config 自定义提交：custom=true 时按 GKI 分支名读取锁定 hash
+          # configs/config 自定义提交：custom=true 时按 GKI 分支名读取锁定 hash
           CUSTOM_COMMIT_ENABLED=false
           if [ -f "scripts/custom_commit.sh" ] && bash scripts/custom_commit.sh enabled 2>/dev/null; then
             CUSTOM_COMMIT_ENABLED=true
-            echo "📌 config/config detected: custom=true (pinned commits take priority)"
+            echo "📌 configs/config detected: custom=true (pinned commits take priority)"
           fi
 
           declare -A susfs_hashes
           declare -A susfs_versions_per_key
 
           for key in "${active_keys[@]}"; do
-            user_val="${default_branches[$key]}"
+            user_val="gki-$key"
 
             # 锁定提交优先：跳过分支解析，直接使用 config 中的 hash
             if [ "$CUSTOM_COMMIT_ENABLED" = "true" ]; then
-              pinned="$(bash scripts/custom_commit.sh get "$user_val" || true)"
+              pinned="$(bash scripts/custom_commit.sh get "$user_val")"
               if [ -n "$pinned" ]; then
-                echo "  📌 $key pinned to $pinned (config/config)"
+                echo "  📌 $key pinned to $pinned (configs/config)"
                 user_val="$pinned"
               fi
             fi
             
+            if [[ "$key" == "android17-6.18" ]]; then
+              resolved="$user_val"
+              if [[ ! "$resolved" =~ ^[0-9a-f]{40}$ ]]; then
+                resolved=$(git ls-remote --exit-code https://github.com/LingLuo17/susfs4ksu.git "refs/heads/$user_val" | cut -f1)
+              fi
+              [[ "$resolved" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid SUSFS revision for $key"; exit 1; }
+              susfs_hashes["$key"]="$resolved"
+              if [ "${{ inputs.release_type }}" != "Actions" ]; then
+                header=$(curl -fsSL --retry 3 "https://raw.githubusercontent.com/LingLuo17/susfs4ksu/$resolved/kernel_patches/include/linux/susfs.h")
+                version=$(awk -F'"' '/^#define[[:space:]]+SUSFS_VERSION[[:space:]]/ {print $2; exit}' <<< "$header")
+                [ -n "$version" ] || { echo "::error::Missing SUSFS_VERSION for $key"; exit 1; }
+                susfs_versions_per_key["$key"]="$version"
+              fi
+              echo "  ✅ Resolved: $key → $resolved"
+              continue
+            fi
+
             # Build GraphQL query — include blob fetch only when releasing
             HASH_QUERY="{ project(fullPath: \"${GITLAB_PROJECT_PATH}\") { repository { ch: commit(ref: \"${user_val}\") { sha } } } }"
             RELEASE_QUERY="{ project(fullPath: \"${GITLAB_PROJECT_PATH}\") { repository { ch: commit(ref: \"${user_val}\") { sha } blobs(paths: [\"kernel_patches/include/linux/susfs.h\"], ref: \"${user_val}\") { nodes { rawBlob } } } } }"
@@ -462,6 +527,7 @@ jobs:
           echo "susfs_hash_android14_6_1=${susfs_hashes[android14-6.1]:-unknown}"   >> "$GITHUB_OUTPUT"
           echo "susfs_hash_android15_6_6=${susfs_hashes[android15-6.6]:-unknown}"   >> "$GITHUB_OUTPUT"
           echo "susfs_hash_android16_6_12=${susfs_hashes[android16-6.12]:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "susfs_hash_android17_6_18=${susfs_hashes[android17-6.18]:-unknown}" >> "$GITHUB_OUTPUT"
           
           # SUSFS_VERSION — only when releasing
           if [ "${{ inputs.release_type }}" != "Actions" ]; then
@@ -493,19 +559,22 @@ jobs:
           
           # Inject susfs_resolved_hash into each device in the matrix
           susfs_hashes_json=$(jq -n \
-            --arg a12 "${susfs_hashes[android12-5.10]:-unknown}" \
-            --arg a13 "${susfs_hashes[android13-5.15]:-unknown}" \
-            --arg a14 "${susfs_hashes[android14-6.1]:-unknown}" \
-            --arg a15 "${susfs_hashes[android15-6.6]:-unknown}" \
-            --arg a16 "${susfs_hashes[android16-6.12]:-unknown}" \
+            --arg android12 "${susfs_hashes[android12-5.10]:-unknown}" \
+            --arg android13 "${susfs_hashes[android13-5.15]:-unknown}" \
+            --arg android14 "${susfs_hashes[android14-6.1]:-unknown}" \
+            --arg android15 "${susfs_hashes[android15-6.6]:-unknown}" \
+            --arg android16 "${susfs_hashes[android16-6.12]:-unknown}" \
+            --arg android17 "${susfs_hashes[android17-6.18]:-unknown}" \
             '{
-              "android12-5.10": $a12,
-              "android13-5.15": $a13,
-              "android14-6.1":  $a14,
-              "android15-6.6":  $a15,
-              "android16-6.12": $a16
+              "android12-5.10": $android12,
+              "android13-5.15": $android13,
+              "android14-6.1":  $android14,
+              "android15-6.6":  $android15,
+              "android16-6.12": $android16,
+              "android17-6.18": $android17
             }')
           
+          echo "susfs_refs=$(jq -c . <<< "$susfs_hashes_json")" >> "$GITHUB_OUTPUT"
           echo "$susfs_hashes_json" > susfs_lookup_temp.json
           merged_matrix=$(echo "$merged_matrix" | jq \
             --slurpfile hashes_array susfs_lookup_temp.json \
@@ -518,7 +587,7 @@ jobs:
           
           merged_matrix=$(echo "$merged_matrix" | jq '
             sort_by(
-              (.os_version | gsub("A"; "") | tonumber? // 0) * -1,
+              (.os_version | sub("^C"; "") | tonumber? // 0) * -1,
               .model
             )
           ')
@@ -593,13 +662,17 @@ jobs:
             OP15) flat="OnePlus-15" ;;
             OP15T) flat="OnePlus-15T" ;;
             OP15r) flat="OnePlus-15R" ;;
+            OP16) flat="OnePlus-16" ;;
             *) flat="$dev" ;;
           esac
-            [ -n "$ver" ] && flat="$flat · v$ver"
+            [ -n "$ver" ] && flat="$flat-$ver"
             display_map=$(echo "$display_map" | jq --arg k "$stem" --arg v "$flat" '. + {($k): $v}')
           done < <(jq -r '.[].model' <<< "$merged_matrix" | sort -u)
 
-          merged_matrix=$(echo "$merged_matrix" | jq --argjson m "$display_map" 'map(.model_display = ($m[.model] // .model))')
+          merged_matrix=$(echo "$merged_matrix" | jq --argjson m "$display_map" '
+            map(.model_display = ($m[.model] // .model)
+                | .os_display = (.os_version | sub("^C"; "ColorOS")))
+          ')
 
           echo "$merged_matrix" > final_matrix_temp.json
           
@@ -625,7 +698,9 @@ jobs:
 
   prepare_ccache:
     name: Prepare ccache binary (download once)
+    if: ${{ !inputs.clean_build }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       # Download the custom ccache binary ONCE for the whole matrix and share it as
       # an artifact. Previously every parallel matrix job curl'd the same GitHub raw
@@ -660,16 +735,62 @@ jobs:
           retention-days: 1
           if-no-files-found: warn
 
+  prepare_upstream_sources:
+    name: Prepare upstream sources and ABI baseline
+    needs: set-op-model
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: scripts/
+          persist-credentials: false
+
+      - name: Fetch previous ABI baseline
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release list --limit 30 --exclude-drafts --json tagName \
+            --jq '[.[] | select(.tagName != "toolchain-cache" and .tagName != "ccache-cache")][0].tagName // empty' || true)
+          mkdir -p upstream
+          if [[ -n "$tag" ]] && gh release download "$tag" --pattern abi-symvers.tar.gz --dir upstream; then
+            echo "Using ABI baseline from $tag"
+          else
+            echo "Previous ABI baseline unavailable"
+          fi
+
+      - name: Download shared patch sources
+        env:
+          KERNEL_PATCHES_SHA: ${{ needs.set-op-model.outputs.kernel_patches_resolved_hash }}
+          SUSFS_REFS: ${{ needs.set-op-model.outputs.susfs_refs }}
+          KSU_VARIANT: ${{ inputs.ksu_variant }}
+          ENABLE_BBG: ${{ inputs.enable_bbg }}
+        run: bash scripts/prefetch_sources.sh
+
+      - name: Upload shared patch sources
+        uses: actions/upload-artifact@v7
+        with:
+          name: upstream-sources.tar.gz
+          path: upstream-sources.tar.gz
+          archive: false
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   build:
-    name: ${{ matrix.model_display }} · ${{ matrix.os_version }} · ${{ matrix.ksu_type }}
-    needs: [set-op-model, mirror_toolchain, prepare_ccache, get-manager]
+    name: ${{ matrix.model_display }}-${{ matrix.os_display }}-${{ matrix.ksu_type }}
+    needs: [set-op-model, mirror_toolchain, prepare_ccache, prepare_upstream_sources, get-manager]
     if: |
       !cancelled() &&
       needs.set-op-model.result == 'success' &&
+      needs.prepare_upstream_sources.result == 'success' &&
+      (needs.get-manager.result == 'success' || (inputs.ksu_variant != 'KernelSU' && inputs.ksu_variant != 'KernelSU-Next')) &&
       (needs.mirror_toolchain.result == 'success' || needs.mirror_toolchain.result == 'skipped')
     # 钉在 24.04：ZyC / Android 预编译工具链依赖旧 glibc 与 libxml2.so.2，
     # ubuntu-latest 滚到 26.04 后这些二进制在 kconfig 阶段即失败。
     runs-on: ubuntu-24.04
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.set-op-model.outputs.matrix) }}
@@ -682,6 +803,30 @@ jobs:
       - name: 🧹 Emergency Disk Cleanup
         if: ${{ matrix.disk_cleanup }}
         uses: ./.github/actions/disk-cleanup
+
+      - name: Download shared patch sources
+        uses: actions/download-artifact@v8
+        with:
+          name: upstream-sources.tar.gz
+          path: upstream-snapshots
+
+      - name: Extract patch sources and previous ABI baseline
+        env:
+          GKI_KEY: ${{ matrix.android_version }}-${{ matrix.kernel_version }}
+          ABI_ENTRY: abi-${{ matrix.model }}_${{ matrix.os_version }}
+        run: |
+          set -euo pipefail
+          tar -xzf upstream-snapshots/upstream-sources.tar.gz --no-same-owner
+          mv upstream/kernel_patches kernel_patches
+          if [[ "${{ matrix.susfs }}" == true ]]; then
+            mv "upstream/$GKI_KEY" susfs4ksu
+          fi
+          if [[ -s upstream/abi-symvers.tar.gz ]]; then
+            mkdir -p abi-prev
+            tar -xzf upstream/abi-symvers.tar.gz -C abi-prev "./$ABI_ENTRY/Module.symvers" 2>/dev/null ||
+              echo "No previous ABI baseline for $ABI_ENTRY"
+          fi
+          rm -f upstream-snapshots/upstream-sources.tar.gz upstream/abi-symvers.tar.gz
 
       - name: Install Minimal Dependencies
         run: |
@@ -770,6 +915,7 @@ jobs:
           echo "::endgroup::"
 
       - name: Get prebuilt ccache (downloaded once by prepare_ccache)
+        if: ${{ !inputs.clean_build }}
         uses: actions/download-artifact@v8
         with:
           name: ccache-binary
@@ -777,6 +923,7 @@ jobs:
         continue-on-error: true
 
       - name: Install ccache (ECS by cctv18, shared via artifact)
+        if: ${{ !inputs.clean_build }}
         run: |
           set -uo pipefail
           echo "::group::Install ccache"
@@ -794,6 +941,7 @@ jobs:
           echo "::endgroup::"
 
       - name: ♻️ Configure ccache (bounded)
+        if: ${{ !inputs.clean_build }}
         run: |
           echo "::group::Configure ccache environment"
           set -euo pipefail
@@ -849,18 +997,18 @@ jobs:
         uses: ./.github/actions/build-kernel
         with:
           op_config_json: ${{ steps.prepare_config.outputs.config_json }}
+          susfs_commit_hash_or_branch: ${{ matrix.susfs_resolved_hash }}
+          kernel_patches_sha: ${{ needs.set-op-model.outputs.kernel_patches_resolved_hash }}
+          abi_prev_symvers_dir: ${{ github.workspace }}/abi-prev
           ksu_type: ${{ matrix.ksu_type }}
           ksu_branch_or_hash: ${{ matrix.ksu_resolved_hash }}
           use_rekernel: ${{ inputs.use_rekernel }}
           use_nomount: ${{ inputs.use_nomount || false }}
-          # BakaSU/FinaSU：内核侧检出到官方最新上传 Manager 构建的同一提交（空=跟随 ksu_branch_or_hash）
           ksu_commit: ${{ needs.get-manager.outputs.ksuCommit }}
+          manager_version: ${{ needs.get-manager.outputs.managerVer }}
           # FinaSU：管理器签名证书（内核第二信任槽对齐用，空=构建时回退 Release APK 提取）
           ksu_cert_size: ${{ needs.get-manager.outputs.managerCertSize }}
           ksu_cert_hash: ${{ needs.get-manager.outputs.managerCertHash }}
-          # SUSFS 不传解析的 commit SHA：action 会用默认 gki-androidXX-Y.Y 分支
-          # （分支头=最新），命中 toolchain-cache 的 susfs-<branch>.tar.gz 归档；
-          # 传 SHA 会使缓存 URL 变成 susfs-<40位SHA>.tar.gz 而永远 404
           optimize_level: ${{ inputs.optimize_level }}
           mlgo: ${{ inputs.mlgo }}
           build_timestamp: ${{ inputs.build_timestamp }}
@@ -875,7 +1023,7 @@ jobs:
           echo "::group::Build Statistics"
           
           echo "Device: ${{ matrix.model_display }}"
-          echo "OS Version: ${{ matrix.os_version }}"
+          echo "OS Version: ${{ matrix.os_display }}"
           echo "Kernel: ${{ matrix.android_version }}-${{ matrix.kernel_version }}"
           if [ "${{ matrix.susfs }}" = true ]; then
             echo "SUSFS Hash: ${{ matrix.susfs_resolved_hash }}"
@@ -924,7 +1072,7 @@ jobs:
           sudo rm -rf /tmp/* || true
           
           # Show ccache stats (don't clear it!)
-          if command -v ccache >/dev/null 2>&1; then
+          if [ "${{ inputs.clean_build }}" != "true" ] && command -v ccache >/dev/null 2>&1; then
             echo ""
             echo "📊 ccache statistics after build:"
             ccache -s
@@ -943,6 +1091,7 @@ jobs:
   collect-build-logs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     needs: [build]
     steps:
       - name: 下载编译失败日志
@@ -1034,9 +1183,11 @@ jobs:
   trigger-release:
     needs: [set-op-model, build, get-manager]
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     if: |
       !cancelled() &&
       inputs.release_type != 'Actions' &&
+      inputs.op_model != 'CANARY' &&
       needs.build.result == 'success' &&
       needs.set-op-model.result == 'success'
     env:
@@ -1102,7 +1253,7 @@ jobs:
           echo "=== Start building the release notes ==="
           
           # Remove ccache-binary artifacts
-          rm -f ./downloaded-artifacts/ccache-binary.zip
+          rm -f ./downloaded-artifacts/ccache-binary.zip ./downloaded-artifacts/upstream-sources.tar.gz
 
           # 构建日志不作为 release 资产发布
           rm -f ./downloaded-artifacts/*-Build-Logs.zip ./downloaded-artifacts/AIO-BUILD-LOGS.zip
@@ -1178,6 +1329,7 @@ jobs:
             ["android14-6.1"]="${{ needs.set-op-model.outputs.susfs_hash_android14_6_1 }}"
             ["android15-6.6"]="${{ needs.set-op-model.outputs.susfs_hash_android15_6_6 }}"
             ["android16-6.12"]="${{ needs.set-op-model.outputs.susfs_hash_android16_6_12 }}"
+            ["android17-6.18"]="${{ needs.set-op-model.outputs.susfs_hash_android17_6_18 }}"
           )
           
           # List of GKI versions present in this run
@@ -1205,32 +1357,12 @@ jobs:
           }
           ksu_display=$(ksu_display_value "$ksu_ref" "$ksu_resolved_hash")
 
-          case "$ksu_type" in
-            SukiSU-Nova) KSU_REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU" ;;
-            FinaSU) KSU_REPO_URL="https://github.com/LyraVoid/FinaSU" ;;
-            *)      KSU_REPO_URL="https://github.com/Baka-SU/BakaSU" ;;
-          esac
-
-          # 内核侧已对齐官方最新上传构建提交时，展示该提交而非分支
-          # （BakaSU：内核侧直接检出该提交；SukiSU-Nova：builtin 检出的版本来源改写为该提交）
+          # 发布说明展示选定变体及管理器实际使用的提交。
+          KSU_REPO_URL="${{ needs.set-op-model.outputs.ksu_repo_url }}"
           RK_KSU_COMMIT="${{ needs.get-manager.outputs.ksuCommit }}"
-          KSU_BRANCH="${{ needs.get-manager.outputs.ksuBranch }}"
           if [[ "$RK_KSU_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
             ksu_display="${RK_KSU_COMMIT:0:7}"
-            case "$ksu_type" in
-              SukiSU-Nova)
-                KSU_REPO_URL="https://git.nya.shirkneko.top:20003/shirkneko/SukiSU/commit/$RK_KSU_COMMIT"
-                ksu_ref="builtin @ ${RK_KSU_COMMIT:0:8}"
-                ;;
-              FinaSU)
-                KSU_REPO_URL="https://github.com/LyraVoid/FinaSU/commit/$RK_KSU_COMMIT"
-                ksu_ref="${KSU_BRANCH:-master} @ ${RK_KSU_COMMIT:0:8}"
-                ;;
-              *)
-                KSU_REPO_URL="https://github.com/Baka-SU/BakaSU/commit/$RK_KSU_COMMIT"
-                ksu_ref="main @ ${RK_KSU_COMMIT:0:8}"
-                ;;
-            esac
+            KSU_REPO_URL="$KSU_REPO_URL/commit/$RK_KSU_COMMIT"
           fi
 
           # Build scope display: android12-5.10 -> Android 12 / 5.10
@@ -1287,6 +1419,7 @@ jobs:
           | KernelSU 变体 | $ksu_type |
           | KernelSU 版本 | $ksu_ver_global |
           | SUSFS | $SUSFS_BASE_VERSION |
+          | kernel_patches 提交 | ${{ needs.set-op-model.outputs.kernel_patches_resolved_hash }} |
           | Hook 类型 | SUSFS Inline Hooks |
           | LTO | thin |
           | BBG 基带保护 | ${{ inputs.enable_bbg && '开启' || '未开启' }} |
@@ -1304,7 +1437,11 @@ jobs:
           for key in "${active_gki_keys[@]}"; do
             [ -z "$key" ] && continue
             scope_label=$(echo "$key" | sed -E 's/^android([0-9]+)-([0-9.]+)$/Android \1 \/ \2/')
-            echo "- ${scope_label}: [\`${susfs_map[$key]:-unknown}\`](https://gitlab.com/simonpunk/susfs4ksu/-/commit/${susfs_map[$key]:-unknown})" >> susfs_commits.md
+            commit_url="https://gitlab.com/simonpunk/susfs4ksu/-/commit"
+            if [[ "$key" == "android17-6.18" ]]; then
+              commit_url="https://github.com/LingLuo17/susfs4ksu/commit"
+            fi
+            echo "- ${scope_label}: [\`${susfs_map[$key]:-unknown}\`](${commit_url}/${susfs_map[$key]:-unknown})" >> susfs_commits.md
           done
           [ -s susfs_commits.md ] || echo "- 未获取到本次构建对应的 SUSFS 提交信息" > susfs_commits.md
 
@@ -1354,6 +1491,8 @@ jobs:
           </details>
 
           ---
+
+          刷写工具：https://github.com/Bacillusf/ReKernelFlasher
 
           推荐模块：https://github.com/sidex15/ksu_module_susfs
 
@@ -1408,3 +1547,29 @@ jobs:
             fi
           done
 
+      - name: 📤 Upload ABI symvers archive
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+          abi_tars=()
+          for t in ./downloaded-artifacts/abi-*.tar.gz; do
+            case "$(basename "$t")" in
+              abi-prev-symvers.tar.gz) continue ;;
+            esac
+            abi_tars+=("$t")
+          done
+          if [ ${#abi_tars[@]} -eq 0 ]; then
+            echo "::warning::No per-device ABI symvers artifacts found; skipping abi-symvers.tar.gz upload"
+            exit 0
+          fi
+          mkdir -p abi-pack
+          for t in "${abi_tars[@]}"; do
+            entry=$(basename "$t" .tar.gz)
+            mkdir -p "abi-pack/$entry"
+            tar -xzf "$t" -C "abi-pack/$entry" || echo "::warning::Failed to unpack $t"
+          done
+          tar -czf abi-symvers.tar.gz -C abi-pack .
+          echo "Uploading abi-symvers.tar.gz (${#abi_tars[@]} device entries) to ${{ env.NEW_TAG }}..."
+          gh release upload "${{ env.NEW_TAG }}" abi-symvers.tar.gz --clobber

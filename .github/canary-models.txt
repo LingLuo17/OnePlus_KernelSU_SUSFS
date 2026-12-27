@@ -1,0 +1,30 @@
+# One representative per full kernel version in configs/{c15,c16,c17}.
+# Columns: <android-kernel-version> <model> <os_version>
+# Prefer OP10pro for 5.10, OP11 for 5.15 and OP13 for 6.6.
+# Update this list when adding a version or removing a selected config.
+
+android12-5.10.209 OP10pro-5.10.209 C15
+android12-5.10.226 OP10pro-5.10.226 C15
+android12-5.10.236 OP10pro-5.10.236 C16
+android13-5.15.149 OP11-5.15.149 C15
+android13-5.15.167 OP11-5.15.167 C16
+android13-5.15.180 OP11-5.15.180 C16
+android13-5.15.197 OP11-5.15.197 C16
+android14-6.1.75 OP-ACE-3-PRO-6.1.75 C15
+android14-6.1.115 OP-ACE-5-RACE-6.1.115 C15
+android14-6.1.118 OP-ACE-3-PRO-6.1.118 C16
+android14-6.1.128 OP-PAD-3-MT6897-6.1.128 C15
+android14-6.1.134 OP-ACE-5-RACE-6.1.134 C16
+android14-6.1.141 OP-NORD-4-6.1.141 C16
+android14-6.1.157 OP-ACE-5-RACE-6.1.157 C16
+android15-6.6.30 OP13-6.6.30 C15
+android15-6.6.50 OP-ACE-5-ULTRA-6.6.50 C15
+android15-6.6.56 OP13-CPH-6.6.56 C15
+android15-6.6.57 OP-PAD-2-PRO-6.6.57 C15
+android15-6.6.66 OP13-PJZ-6.6.66 C15
+android15-6.6.89 OP13-6.6.89 C16
+android15-6.6.118 OP13-6.6.118 C16
+android16-6.12.23 OP15-6.12.23 C16
+android16-6.12.38 OP-ACE-6T-6.12.38 C16
+android16-6.12.58 OP-ACE-6-ULTRA-6.12.58 C16
+android17-6.18.21 OP16-6.18.21 C17

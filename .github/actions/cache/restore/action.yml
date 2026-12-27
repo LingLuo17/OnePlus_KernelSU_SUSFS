@@ -62,7 +62,7 @@ runs:
         fi
         
         echo "::group:: Fetching Asset List"
-        HTTP_RESPONSE=$(curl -sL -A "Mozilla/5.0" -w "%{http_code}" "$ASSETS_URL" -o assets.html || echo "404")
+        HTTP_RESPONSE=$(curl -sL --connect-timeout 30 --max-time 120 -A "Mozilla/5.0" -w "%{http_code}" "$ASSETS_URL" -o assets.html || echo "404")
         
         if [ "$HTTP_RESPONSE" -eq 200 ]; then
           ALL_ASSETS=$(grep -oP "download/$TAG_NAME/\K[^\"' ]+" assets.html | sort -u || echo "")
@@ -131,48 +131,56 @@ runs:
                 PART_NAME="$BASE_FILENAME$EXT.part$part"
                 if echo "$ALL_ASSETS" | grep -q "^$PART_NAME$"; then
                   if ! download_asset "$PART_NAME" "$BASE_URL/$PART_NAME"; then
-                    echo "::error::Failed to download $PART_NAME after multiple retries."
-                    exit 1
+                    echo "::warning::Failed to download $PART_NAME after multiple retries; skipping this cache entry."
+                    rm -f "$BASE_FILENAME$EXT".part* 2>/dev/null || true
+                    FOUND=false
+                    echo "::endgroup::"
+                    continue 2
                   fi
                 else break; fi
               done
             else
               if ! download_asset "$BASE_FILENAME$EXT" "$BASE_URL/$BASE_FILENAME$EXT"; then
-                echo "::error::Failed to download $BASE_FILENAME$EXT after multiple retries."
-                exit 1
+                echo "::warning::Failed to download $BASE_FILENAME$EXT after multiple retries; skipping this cache entry."
+                rm -f "$BASE_FILENAME$EXT" 2>/dev/null || true
+                FOUND=false
+                echo "::endgroup::"
+                continue
               fi
             fi
             echo "::endgroup::"
             
             echo "::group:: Extracting Cache"
-            mkdir -p "${{ inputs.cache_path }}"
+            # Stage extraction beside the cache. A corrupt archive must not
+            # leave partial entries or remove files from an existing cache.
             FINAL_ARCHIVE="$BASE_FILENAME$EXT"
-            EXTRACT_DIR="$(dirname "${{ inputs.cache_path }}")"
-            
-            extract_cache() {
-              local cmd="$1"
-              if [ "${{ inputs.debug }}" = "true" ]; then
-                sh -c "$cmd"
-              else
-                sh -c "$cmd" > /dev/null 2>&1
-              fi
-            }
-            
             if [ "$IS_SPLIT" = "true" ]; then
-              PARTS=$(ls "$FINAL_ARCHIVE.part"* | sort | tr '\n' ' ')
-              if [ "$COMPRESSED" = "true" ]; then
-                extract_cache "cat $PARTS | tar -I 'zstd -d -T0' -xvf - -C '$EXTRACT_DIR'" || { echo "::error::Cache extraction failed for split archive $FINAL_ARCHIVE"; exit 1; }
-              else
-                extract_cache "cat $PARTS | tar -xvf - -C '$EXTRACT_DIR'" || { echo "::error::Cache extraction failed for split archive $FINAL_ARCHIVE"; exit 1; }
-              fi
-              rm -f $PARTS
+              parts=("$FINAL_ARCHIVE".part*)
             else
-              if [ "$COMPRESSED" = "true" ]; then
-                extract_cache "tar -I 'zstd -d -T0' -xvf '$FINAL_ARCHIVE' -C '$EXTRACT_DIR'" || { echo "::error::Cache extraction failed for $FINAL_ARCHIVE"; exit 1; }
-              else
-                extract_cache "tar -xvf '$FINAL_ARCHIVE' -C '$EXTRACT_DIR'" || { echo "::error::Cache extraction failed for $FINAL_ARCHIVE"; exit 1; }
-              fi
-              rm -f "$FINAL_ARCHIVE"
+              parts=("$FINAL_ARCHIVE")
+            fi
+            mkdir -p "$(dirname "$CACHE_PATH")"
+            stage=$(mktemp -d "$(dirname "$CACHE_PATH")/.cache-restore.XXXXXXXX")
+            tar_args=(-x -f - --strip-components=1 -C "$stage")
+            if [ "$COMPRESSED" = "true" ]; then
+              tar_args+=(-I 'zstd -d -T0')
+            fi
+            set -o pipefail
+            if ! cat "${parts[@]}" | tar "${tar_args[@]}" 2>"$stage.log"; then
+              echo "::warning::Cache extraction failed. Trying the next cache key."
+              tail -n 20 "$stage.log" || true
+              rm -rf -- "$stage"
+              rm -f -- "$stage.log" "${parts[@]}"
+              FOUND=false
+              echo "::endgroup::"
+              continue
+            fi
+            rm -f -- "$stage.log" "${parts[@]}"
+            if [[ -d "$CACHE_PATH" ]]; then
+              cp -a "$stage/." "$CACHE_PATH/"
+              rm -rf -- "$stage"
+            else
+              mv "$stage" "$CACHE_PATH"
             fi
             echo "✅ Restore complete."
             echo "::endgroup::"
