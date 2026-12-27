@@ -12,6 +12,34 @@ apply_patch() {
   patch -p1 --batch --forward --no-backup-if-mismatch < "$1"
 }
 
+# KernelSU #4128 and #4129 changed code that the v2.4.0 patch replaces.
+# Match both the patch and the incoming blobs before restoring its inputs.
+# Next has its own rules.c. Keep sepolicy.c and the manager checkout intact.
+if grep -qF 'index 9d4dd6ff..a9ed3bb1 ' "$driver_patch" &&
+   grep -qF 'index fe4cfd6b..090c9c12 ' "$driver_patch"; then
+  case "$KSU_VARIANT" in
+    KernelSU)
+      patch_base=a142d89611cdc1accbb633da050fee30673f4a2b
+      rules_blob=434ea1a672e9698cd3e4d6307b75b039950b3be6 ;;
+    KernelSU-Next)
+      patch_base=32cfed953ae8f23ad826f365c36edb3fd56417f0
+      rules_blob=cc90e3212c455a23082b442cc66b01adb013b139 ;;
+    *) echo "::error::Unexpected SUSFS driver: $KSU_VARIANT"; exit 1 ;;
+  esac
+  files=()
+  case "$(git hash-object kernel/feature/selinux_hide.c)" in
+    f6cf64175f293c0bd4e91757ee6bf31ab3f51e7e|e87e3a2490cce1ddb981cb066800a309eda9b472)
+      files+=(kernel/feature/selinux_hide.c) ;;
+  esac
+  if [[ "$(git hash-object kernel/selinux/rules.c)" == "$rules_blob" ]]; then
+    files+=(kernel/selinux/rules.c)
+  fi
+  if (( ${#files[@]} )); then
+    echo "Aligning $KSU_VARIANT patch inputs with ${patch_base:0:8}: ${files[*]}"
+    git restore --worktree --source="$patch_base" -- "${files[@]}"
+  fi
+fi
+
 case "$KSU_VARIANT" in
   KernelSU)
     # v3.3.2 predates the mark API rename. Align just the two preimages
@@ -34,14 +62,28 @@ case "$KSU_VARIANT" in
       curl -fsSL --retry 3 --retry-all-errors --max-time 90 -o "$driver_patch" \
         "https://gitlab.com/simonpunk/susfs4ksu/-/raw/$base/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch"
       fixes="$compat/next/susfs_fix_patches/v2.3.0"
-      git -C "$KERNEL_PATCHES_FOLDER" fetch --depth=1 --no-tags origin "$wild"
-      git -C "$KERNEL_PATCHES_FOLDER" archive "$wild" next/susfs_fix_patches/v2.3.0 | tar -x -C "$compat"
+      # Batch builds unpack kernel_patches from a tarball without a .git
+      # directory. Fetch in isolation so Git cannot use the workflow's origin.
+      git -C "$compat" init -q
+      git -C "$compat" fetch --depth=1 --no-tags https://github.com/WildKernels/kernel_patches.git "$wild"
+      git -C "$compat" checkout "$wild" -- next/susfs_fix_patches/v2.3.0
       printf '\nCFLAGS_exec.o += -DKSU_NO_PREINIT\n' >> "$COMMON_KERNEL_FOLDER/fs/Makefile"
     else
       # Next wraps one condition across two lines in the new mark API.
       # Match the line wrapping in the official patch's input.
       if grep -q 'ksu_mark_task(' kernel/hook/setuid_hook.c; then
         sed -i '/SECCOMP_MODE_FILTER &&$/{N;s/&&\n *current->seccomp.filter)/\&\& current->seccomp.filter)/;}' kernel/hook/setuid_hook.c
+      fi
+
+      # Next's add_type() has cleanup labels after the success return. Match
+      # that context exactly so patch cannot drift into another function.
+      if grep -qF 'index 54bc1b9b..15745877 ' "$driver_patch" &&
+         grep -qx 'out_free:' kernel/selinux/sepolicy.c; then
+        sed -i '/^@@ .* @@ static bool add_type(/,/^diff --git / {
+          /^     return true;$/ {
+            N; N; s/\n }\n $/\n \n out_free:/
+          }
+        }' "$driver_patch"
       fi
     fi
 
@@ -66,6 +108,13 @@ case "$KSU_VARIANT" in
     ;;
   *) echo "::error::Unexpected SUSFS driver: $KSU_VARIANT"; exit 1 ;;
 esac
+
+if grep -qF '+    susfs_add_sus_type(type_name,' "$driver_patch" &&
+   ! sed -n '/^static bool add_type(.*)$/,/^}/p' kernel/selinux/sepolicy.c |
+     grep -qF 'susfs_add_sus_type(type_name,'; then
+  echo "::error::SUSFS sepolicy patch missed add_type() in $KSU_VARIANT"
+  exit 1
+fi
 
 if ! grep -qx 'config KSU_SUSFS' kernel/Kconfig ||
    grep -Eq 'hook/(syscall_hook_manager|tp_marker|lsm_hook)\.o' kernel/Kbuild ||
