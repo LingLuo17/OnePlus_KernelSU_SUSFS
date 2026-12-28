@@ -1,5 +1,5 @@
 # 📱 OnePlusOSS Kernel Tracker
-> **Last Update:** Sun Dec 27 17:50:53 UTC 2026 (UTC)
+> **Last Update:** Mon Dec 28 05:05:38 UTC 2026 (UTC)
 Daily automated report for OnePlus Kernel branches.
 ### 📓 Kernel Manifests Report
 <details><summary><b>kernel_manifest</b></summary>
@@ -180,6 +180,15 @@ Daily automated report for OnePlus Kernel branches.
 | oneplus_15t.xml | ✅ |
 | oneplus_pad_3_pro.xml | ✅ |
 | oneplus_pad_4.xml | ✅ |
+
+---
+#### Branch: `oneplus/sm8975` 🆕
+* **Latest Commit:** `9a0a4af`
+
+| File Name | Status |
+| :--- | :--- |
+| README.md | 🆕 New |
+| oneplus_16.xml | 🆕 New |
 
 ---
 </details>
