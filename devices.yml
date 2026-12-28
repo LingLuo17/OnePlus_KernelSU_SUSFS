@@ -37,6 +37,7 @@ defaults:
   ntsync: true
   sdp900ma: true
   usbadb_gate: true
+  adios: true
   blacklist_profile: common
 kmi_defaults:
   android12-5.10:
@@ -62,7 +63,6 @@ kmi_defaults:
     rust_compiler: kernel_platform/prebuilts/rust/linux-x86/1.91.1.p2/bin
     rust_build: true
     disk_cleanup: true
-    opt: false
     bbr3: false
 branch_defaults:
   wild/mt6789:
@@ -90,6 +90,7 @@ devices:
   android_version: android12
   kernel_version: '5.10'
   os_version: C15
+  overrides:
 - filename: OnePlus-Ace2-5.10.226
   model: OP-ACE-2-5.10.226
   soc: waipio
@@ -98,6 +99,7 @@ devices:
   android_version: android12
   kernel_version: '5.10'
   os_version: C15
+  overrides:
 - filename: OnePlus-Ace2-Pro-5.15.149
   model: OP-ACE-2-PRO-5.15.149
   soc: kalama
@@ -106,6 +108,7 @@ devices:
   android_version: android13
   kernel_version: '5.15'
   os_version: C15
+  overrides:
 - filename: OnePlus-Ace2-Pro-5.15.167
   model: OP-ACE-2-PRO-5.15.167
   soc: kalama
@@ -114,6 +117,7 @@ devices:
   android_version: android13
   kernel_version: '5.15'
   os_version: C15
+  overrides:
 - filename: OnePlus-Ace2V-5.10.209
   model: OP-ACE-2V-5.10.209
   soc: dimensity9000
@@ -164,6 +168,8 @@ devices:
   android_version: android14
   kernel_version: '6.1'
   os_version: C15
+  overrides:
+    adios: false
 - filename: OnePlus-Ace3V-6.1.118
   model: OP-ACE-3V-6.1.118
   soc: pineapple
@@ -180,6 +186,8 @@ devices:
   android_version: android14
   kernel_version: '6.1'
   os_version: C15
+  overrides:
+    adios: false
 - filename: OnePlus-Ace5-6.1.118
   model: OP-ACE-5-6.1.118
   soc: pineapple
@@ -196,6 +204,8 @@ devices:
   android_version: android14
   kernel_version: '6.1'
   os_version: C15
+  overrides:
+    adios: false
 - filename: OnePlus-Ace5-Pro-6.6.30
   model: OP-ACE-5-PRO-6.6.30
   soc: sun
@@ -326,6 +336,8 @@ devices:
   android_version: android14
   kernel_version: '6.1'
   os_version: C15
+  overrides:
+    adios: false
 - filename: OnePlus-Nord4-CE-5.15.149
   model: OP-NORD-4-CE-5.15.149
   soc: crow
@@ -374,6 +386,8 @@ devices:
   android_version: android14
   kernel_version: '6.1'
   os_version: C15
+  overrides:
+    adios: false
 - filename: OnePlus-Nord-N30-SE-6.6.30
   model: OP-NORD-N30-SE-6.6.30
   soc: dimensity700
@@ -393,6 +407,7 @@ devices:
   android_version: android13
   kernel_version: '5.15'
   os_version: C15
+  overrides:
 - filename: OnePlus-Open-5.15.167
   model: OP-OPEN-5.15.167
   soc: kalama
@@ -401,6 +416,7 @@ devices:
   android_version: android13
   kernel_version: '5.15'
   os_version: C15
+  overrides:
 - filename: OnePlus-Pad2-Pro-6.6.30
   model: OP-PAD-2-PRO-6.6.30
   soc: sun
@@ -433,6 +449,8 @@ devices:
   android_version: android14
   kernel_version: '6.1'
   os_version: C15
+  overrides:
+    adios: false
 - filename: OnePlus-Pad3-MT6897-6.1.128
   model: OP-PAD-3-MT6897-6.1.128
   soc: dimensity_83xx
@@ -449,6 +467,8 @@ devices:
   android_version: android14
   kernel_version: '6.1'
   os_version: C15
+  overrides:
+    adios: false
 - filename: OnePlus-Pad3-SM8750-6.6.30
   model: OP-PAD-3-SM8750-6.6.30
   soc: sun
@@ -507,6 +527,8 @@ devices:
   android_version: android14
   kernel_version: '6.1'
   os_version: C15
+  overrides:
+    adios: false
 - filename: OnePlus-10Pro-5.10.209
   model: OP10pro-5.10.209
   soc: waipio
@@ -523,6 +545,7 @@ devices:
   android_version: android12
   kernel_version: '5.10'
   os_version: C15
+  overrides:
 - filename: OnePlus-10R-5.10.209
   model: OP10r-5.10.209
   soc: dimensity8000
@@ -547,6 +570,7 @@ devices:
   android_version: android12
   kernel_version: '5.10'
   os_version: C15
+  overrides:
 - filename: OnePlus-10T-5.10.236
   model: OP10t-5.10.236
   soc: waipio
@@ -555,6 +579,7 @@ devices:
   android_version: android12
   kernel_version: '5.10'
   os_version: C15
+  overrides:
 - filename: OnePlus-11-5.15.149
   model: OP11-5.15.149
   soc: kalama
@@ -563,6 +588,7 @@ devices:
   android_version: android13
   kernel_version: '5.15'
   os_version: C15
+  overrides:
 - filename: OnePlus-11-5.15.167
   model: OP11-5.15.167
   soc: kalama
@@ -571,6 +597,7 @@ devices:
   android_version: android13
   kernel_version: '5.15'
   os_version: C15
+  overrides:
 - filename: OnePlus-11R-5.10.209
   model: OP11r-5.10.209
   soc: waipio
@@ -579,6 +606,7 @@ devices:
   android_version: android12
   kernel_version: '5.10'
   os_version: C15
+  overrides:
 - filename: OnePlus-11R-5.10.226
   model: OP11r-5.10.226
   soc: waipio
@@ -587,6 +615,7 @@ devices:
   android_version: android12
   kernel_version: '5.10'
   os_version: C15
+  overrides:
 - filename: OnePlus-12-6.1.118
   model: OP12-6.1.118
   soc: pineapple
@@ -603,6 +632,8 @@ devices:
   android_version: android14
   kernel_version: '6.1'
   os_version: C15
+  overrides:
+    adios: false
 - filename: OnePlus-12R-5.15.149
   model: OP12r-5.15.149
   soc: kalama
@@ -691,6 +722,8 @@ devices:
   android_version: android14
   kernel_version: '6.1'
   os_version: C15
+  overrides:
+    adios: false
 - filename: OnePlus-Ace2-5.10.236
   model: OP-ACE-2-5.10.236
   soc: waipio
@@ -699,6 +732,7 @@ devices:
   android_version: android12
   kernel_version: '5.10'
   os_version: C16
+  overrides:
 - filename: OnePlus-Ace2-Pro-5.15.180
   model: OP-ACE-2-PRO-5.15.180
   soc: kalama
@@ -707,6 +741,7 @@ devices:
   android_version: android13
   kernel_version: '5.15'
   os_version: C16
+  overrides:
 - filename: OnePlus-Ace2V-5.10.236
   model: OP-ACE-2V-5.10.236
   soc: dimensity9000
@@ -1016,6 +1051,7 @@ devices:
   android_version: android13
   kernel_version: '5.15'
   os_version: C16
+  overrides:
 - filename: OnePlus-Open-5.15.180
   model: OP-OPEN-5.15.180
   soc: kalama
@@ -1024,6 +1060,7 @@ devices:
   android_version: android13
   kernel_version: '5.15'
   os_version: C16
+  overrides:
 - filename: OnePlus-Pad2-MT6991-6.6.89
   model: OP-PAD-2-MT6991-6.6.89
   soc: dimensity9400
@@ -1188,6 +1225,7 @@ devices:
   android_version: android12
   kernel_version: '5.10'
   os_version: C16
+  overrides:
 - filename: OnePlus-11-5.15.167
   model: OP11-5.15.167
   soc: kalama
@@ -1196,6 +1234,7 @@ devices:
   android_version: android13
   kernel_version: '5.15'
   os_version: C16
+  overrides:
 - filename: OnePlus-11-5.15.180
   model: OP11-5.15.180
   soc: kalama
@@ -1204,6 +1243,7 @@ devices:
   android_version: android13
   kernel_version: '5.15'
   os_version: C16
+  overrides:
 - filename: OnePlus-11-5.15.197
   model: OP11-5.15.197
   soc: kalama
@@ -1212,6 +1252,7 @@ devices:
   android_version: android13
   kernel_version: '5.15'
   os_version: C16
+  overrides:
 - filename: OnePlus-11R-5.10.236
   model: OP11r-5.10.236
   soc: waipio
@@ -1220,6 +1261,7 @@ devices:
   android_version: android12
   kernel_version: '5.10'
   os_version: C16
+  overrides:
 - filename: OnePlus-12-6.1.118
   model: OP12-6.1.118
   soc: pineapple

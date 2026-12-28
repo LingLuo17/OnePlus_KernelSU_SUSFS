@@ -32,6 +32,7 @@ runs:
       env:
         TARGET_REPO: "${{ github.repository }}"
         CACHE_PATH: "${{ inputs.cache_path }}"
+        GH_TOKEN: ${{ github.token }}
       run: |
         # Detect and Download Cache
         if [ "${{ inputs.debug }}" = "true" ]; then set -x; fi
@@ -81,12 +82,42 @@ runs:
           
           SEARCH_LIST=$(printf "%s\n%s" "${{ inputs.cache_key }}" "${{ inputs.restore_keys }}" | sed '/^$/d')
           
+          # Recheck the complete set through the API before deleting stale parts.
+          cleanup_incomplete_split() {
+            local prefix="$1.part" release_id cutoff
+            [ -n "${GH_TOKEN:-}" ] || return 0
+            cutoff=$(( $(date +%s) - 3600 ))
+            release_id=$(gh api "repos/$TARGET_REPO/releases/tags/$TAG_NAME" --jq '.id') || return 0
+            gh api "repos/$TARGET_REPO/releases/$release_id/assets" --paginate --slurp |
+              jq -r --arg p "$prefix" --argjson cutoff "$cutoff" '
+                [ .[][] | select(.name | startswith($p)) ] |
+                select(all(.[]; .name != ($p + "aa") and (.created_at | fromdateiso8601) < $cutoff)) |
+                .[].id' |
+              while read -r id; do
+                gh api --method DELETE "repos/$TARGET_REPO/releases/assets/$id" >/dev/null || true
+              done || true
+          }
+
           FOUND=false
           while read -r KEY; do
             [ -z "$KEY" ] && continue
             echo "::group:: Searching Prefix: $KEY"
             
-            MATCH=$(echo "$ALL_ASSETS" | grep "^cache-$KEY" | sort -r | head -n 1 || true)
+            MATCH=""
+            while read -r candidate; do
+              if [[ "$candidate" == *.part?? ]]; then
+                archive="${candidate%.part??}"
+                if ! grep -Fxq "$archive.partaa" <<< "$ALL_ASSETS"; then
+                  echo "::warning::Ignoring incomplete split cache $archive"
+                  cleanup_incomplete_split "$archive" || true
+                  continue
+                fi
+              fi
+              MATCH="$candidate"
+              break
+            done < <(awk -v prefix="cache-$KEY" 'index($0, prefix) == 1 && /\.(tzst|tar)(\.part[a-z][a-z])?$/ {
+              base=$0; sub(/\.part[a-z][a-z]$/, ".partaa", base); print base
+            }' <<< "$ALL_ASSETS" | sort -Vru)
             
             if [ -z "$MATCH" ]; then
                 echo "Not found."
@@ -129,7 +160,7 @@ runs:
             if [ "$IS_SPLIT" = "true" ]; then
               for part in {a..z}{a..z}; do
                 PART_NAME="$BASE_FILENAME$EXT.part$part"
-                if echo "$ALL_ASSETS" | grep -q "^$PART_NAME$"; then
+                if grep -Fxq "$PART_NAME" <<< "$ALL_ASSETS"; then
                   if ! download_asset "$PART_NAME" "$BASE_URL/$PART_NAME"; then
                     echo "::warning::Failed to download $PART_NAME after multiple retries; skipping this cache entry."
                     rm -f "$BASE_FILENAME$EXT".part* 2>/dev/null || true
@@ -156,6 +187,12 @@ runs:
             FINAL_ARCHIVE="$BASE_FILENAME$EXT"
             if [ "$IS_SPLIT" = "true" ]; then
               parts=("$FINAL_ARCHIVE".part*)
+              if [ ! -f "${parts[0]}" ]; then
+                echo "::warning::No cache parts downloaded for $FINAL_ARCHIVE"
+                FOUND=false
+                echo "::endgroup::"
+                continue
+              fi
             else
               parts=("$FINAL_ARCHIVE")
             fi

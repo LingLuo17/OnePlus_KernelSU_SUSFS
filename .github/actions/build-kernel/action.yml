@@ -184,6 +184,7 @@ runs:
         ntsync="$OP_NTSYNC"
         sdp900ma="$OP_SDP900MA"
         usbadb_gate="$OP_USBADB_GATE"
+        adios="$OP_ADIOS"
         blacklist_modules="$OP_BLACKLIST_MODULES"
         optimize='${{ inputs.optimize_level }}'
         mlgo='${{ inputs.mlgo }}'
@@ -348,6 +349,12 @@ runs:
           errors+=("Input 'usbadb_gate' contains invalid characters. Allowed: 'true' or 'false'. Got: '$usbadb_gate'")
         fi
         
+        if [[ -z "$adios" ]]; then
+          errors+=("Input 'adios' cannot be empty")
+        elif [[ "$adios" != "true" && "$adios" != "false" ]]; then
+          errors+=("Input 'adios' contains invalid characters. Allowed: 'true' or 'false'. Got: '$adios'")
+        fi
+
         case "$optimize" in
           O2|O3) ;;
           *) errors+=("optimize_level must be O2 or O3. Got: '$optimize'"); ;;
@@ -531,7 +538,7 @@ runs:
         fi
         
         BRANCH_VALUE="${BRANCH_LINE#*=}"
-        BRANCH_VALUE="${BRANCH_VALUE//\"/}"
+        BRANCH_VALUE=$(printf '%s' "$BRANCH_VALUE" | tr -d "\"'")
         ANDROID_VERSION="${BRANCH_VALUE%-*}"
         
         if [ -z "$ANDROID_VERSION" ]; then
@@ -2157,6 +2164,7 @@ runs:
         fi
         "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" -e BBG
         sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' common/security/Kconfig
+        grep -q "baseband_guard" common/security/Kconfig || { echo "::error::BBG LSM sed did not apply"; exit 1; }
         
         case "$OP_BRANCH" in
           wild/sm8850|wild/sm8845)
@@ -2385,7 +2393,13 @@ runs:
         MIN_VERSION="5.16"
         patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/optimized_mem_operations.patch"
         patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/file_struct_8bytes_align.patch"
-        patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/reduce_cache_pressure.patch"
+        if [ "$KERNEL_VERSION" = "6.18" ]; then
+          # 6.18 made sysctl_vfs_cache_pressure static (and dropped its EXPORT_SYMBOL_GPL), so the generic patch no longer matches; apply the same default change (100 -> 50) directly.
+          sed -i 's/^static int sysctl_vfs_cache_pressure __read_mostly = 100;/static int sysctl_vfs_cache_pressure __read_mostly = 50;/' fs/dcache.c
+          grep -q 'sysctl_vfs_cache_pressure __read_mostly = 50;' fs/dcache.c || { echo "::error::6.18 cache pressure setting did not apply"; exit 1; }
+        else
+          patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/reduce_cache_pressure.patch"
+        fi
         
         patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/mem_opt_prefetch.patch"
         
@@ -2403,7 +2417,11 @@ runs:
         fi
         patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/reduce_gc_thread_sleep_time.patch"
         patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/add_timeout_wakelocks_globally.patch"
-        patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/f2fs_reduce_congestion.patch"
+        if [ "$KERNEL_VERSION" = "6.18" ]; then
+          echo "f2fs congestion timeout already upstream on 6.18 (DEFAULT_SCHEDULE_TIMEOUT=1), skipping f2fs_reduce_congestion patch"
+        else
+          patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/f2fs_reduce_congestion.patch"
+        fi
         patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/reduce_freeze_timeout.patch"
         
         if [ "$(printf '%s\n' "$KERNEL_VERSION" "$MIN_VERSION" | sort -V | head -n1)" = "$KERNEL_VERSION" ]; then
@@ -2437,6 +2455,24 @@ runs:
         echo "Patching use_unlikely_wrap_cpufreq.patch"
         patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/use_unlikely_wrap_cpufreq.patch"
         
+        # Vendor trees of the same KMI can require different patch variants.
+        apply_optimization() {
+          local prefix="$KERNEL_PATCHES_FOLDER/common/${1}_$KERNEL_VERSION" candidate
+          for candidate in "$prefix.patch" "$prefix"_*.patch; do
+            [ -f "$candidate" ] || continue
+            if patch -p1 --forward --dry-run -s < "$candidate" >/dev/null 2>&1; then
+              echo "Applying $(basename "$candidate")"
+              patch -p1 --forward < "$candidate"
+              return
+            fi
+          done
+          echo "::error::No $1 patch applies to $TKERNEL_VER ($OP_MODEL)"
+          return 1
+        }
+        for feature in schedutil fair cpufreq_force_schedutil rcu_unbound kernfs_stackbuf; do
+          apply_optimization "$feature"
+        done
+
         echo "✅ Optimisation Patches applied"
         echo "::endgroup::"
 
@@ -2447,7 +2483,9 @@ runs:
         set -euo pipefail
         echo "::group::Apply NTSync patch"
         cd "$COMMON_KERNEL_FOLDER"
-        if [[ "$KERNEL_VER" == "6.18" ]] && grep -q '^config NTSYNC$' drivers/misc/Kconfig; then
+        if [[ "$KERNEL_VER" == "6.18" && -f drivers/misc/ntsync.c && -f include/uapi/linux/ntsync.h ]] \
+           && grep -q '^config NTSYNC$' drivers/misc/Kconfig \
+           && ! grep -A3 '^config NTSYNC$' drivers/misc/Kconfig | grep -q 'depends on BROKEN'; then
           "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" -e NTSYNC
           echo "Using in-tree NTSync"
           echo "::endgroup::"
@@ -2801,6 +2839,49 @@ runs:
         echo "✅ NoMount integrated (CONFIG_NOMOUNT=y)"
         echo "::endgroup::"
 
+    - name: Add ADIOS I/O Scheduler
+      if: ${{ env.OP_ADIOS == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "::group::Add ADIOS I/O Scheduler"
+        cd "$COMMON_KERNEL_FOLDER"
+
+        ADIOS_FOLDER="$KERNEL_PATCHES_FOLDER/common/adios"
+        case "$TKERNEL_VER" in
+          6.1.57|6.1.75)
+            echo "::error::ADIOS has no patch for $TKERNEL_VER"
+            exit 1
+            ;;
+          6.1.115)
+            PATCH_FILE="$ADIOS_FOLDER/adios_ioscheduler_6.1.patch"
+            if [[ "$OP_BRANCH" == wild/mt* ]]; then
+              PATCH_FILE="$ADIOS_FOLDER/adios_ioscheduler_6.1_mt6989.patch"
+            fi
+            ;;
+          *) PATCH_FILE="$ADIOS_FOLDER/adios_ioscheduler_$KERNEL_VER.patch" ;;
+        esac
+
+        if [ ! -f "$PATCH_FILE" ]; then
+          echo "::error::ADIOS patch not found: $PATCH_FILE"
+          find "$ADIOS_FOLDER" -maxdepth 2 -type f -iname "*adios*" -print || true
+          exit 1
+        fi
+
+        if [ -f "block/adios.c" ]; then
+          echo "ADIOS source already exists. Skipping patch."
+        else
+          echo "Applying $(basename "$PATCH_FILE")"
+          patch -p1 --ignore-whitespace -F 3 < "$PATCH_FILE" \
+            || { echo "::error::ADIOS patch did not apply"; exit 1; }
+        fi
+
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" -e MQ_IOSCHED_ADIOS
+        "$COMMON_KERNEL_FOLDER/scripts/config" --file "$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig" -e MQ_IOSCHED_DEFAULT_ADIOS
+
+        echo "✅ ADIOS I/O Scheduler applied"
+        echo "::endgroup::"
+
     - name: Add Build based configs
       shell: bash
       run: |
@@ -3138,7 +3219,7 @@ runs:
         fi
         
         case "$OP_BRANCH" in
-          wild/sm8750|wild/sm8850|wild/sm8845)
+          wild/sm8750|wild/sm8850|wild/sm8845|wild/sm8975)
             KCFLAGS_EXTRA="-mcpu=oryon-1 ${KCFLAGS_EXTRA}"
             ;;
         esac
@@ -3402,14 +3483,16 @@ runs:
           fi
           # Vendor-generated android/abi_gki_aarch64.* describes this exact
           # vendor build -> CRC-changed vs full ref. Generic
-          # gki/aarch64/abi.stg is the AOSP GKI ABI: QCOM common trees
+          # gki/aarch64/abi.stg is the AOSP GKI ABI: some QCOM common trees
           # preserve those CRCs (full-ref check is clean there), but MTK
-          # BSP trees do not follow generic CRCs even in stock builds
-          # (OP-ACE-6-ULTRA/mt6993: 6316 changed vs full ref, 358 within
-          # base+oplus incl. module_layout) -> skip GKI CRC-changed for
-          # MTK generic refs; previous-release comparison remains.
+          # BSP trees and the sm8975/android17 tree do not follow generic
+          # CRCs (OP-ACE-6-ULTRA/mt6993: 6316 changed vs full ref, 358
+          # within base+oplus incl. module_layout; OP16/sm8975: 5775 vs
+          # full ref, 306 within base+oplus incl. module_layout, 0 missing)
+          # -> skip GKI CRC-changed for those generic refs;
+          # previous-release comparison remains.
           GKI_CHANGED_SCOPE="full"
-          if [[ "$GKI_REF" != */android/abi_gki_aarch64.* && "$OP_BRANCH" == wild/mt* ]]; then
+          if [[ "$GKI_REF" != */android/abi_gki_aarch64.* && ( "$OP_BRANCH" == wild/mt* || "$OP_BRANCH" == "wild/sm8975" ) ]]; then
             GKI_CHANGED_SCOPE="none"
           fi
           ARGS+=(--gki-changed-scope "$GKI_CHANGED_SCOPE")
@@ -3637,6 +3720,7 @@ runs:
         PY
 
         sed -i 's/do.check_boot_version=.*/do.check_boot_version=1/' anykernel.sh
+        grep -q "^do.check_boot_version=1" anykernel.sh || { echo "::error::check_boot_version sed did not apply"; exit 1; }
         
         if [ "$OP_BBG" = "true" ]; then
           case "$OP_BRANCH" in
@@ -3735,6 +3819,7 @@ runs:
           echo "Droidspaces: ${{ env.OP_DS }}"
           echo "Faster SDP Charging Support: ${{ env.OP_SDP900MA }}"
           echo "USB based ADB gating support: ${{ env.OP_USBADB_GATE }}"
+          echo "ADIOS I/O Scheduler: ${{ env.OP_ADIOS }}"
           echo "Re-Kernel: ${{ inputs.use_rekernel }}"
           echo "NoMount: ${{ inputs.use_nomount }}"
           echo ""

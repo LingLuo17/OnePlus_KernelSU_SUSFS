@@ -26,7 +26,7 @@ This repository builds **OnePlus device kernels** with GitHub Actions, integrati
 
 | Workflow | Purpose | Notes |
 |:---|:---|:---|
-| `build-kernel-release.yml` | Batch build & optional release | Select `ColorOS15+16+17` / `ColorOS15+16` / `ColorOS15` / `ColorOS16` / `ColorOS17` or a GKI filter |
+| `build-kernel-release.yml` | Batch build & optional release | Select `ColorOS15+16+17` / `ColorOS16+17` / `ColorOS15+16` / `ColorOS15` / `ColorOS16` / `ColorOS17` or a GKI filter |
 | `oneplus-custom.yml` | Custom single-device build | 159 device versions, custom kernel version name & build time |
 
 ## ✨ Features
@@ -49,6 +49,7 @@ This repository builds **OnePlus device kernels** with GitHub Actions, integrati
 | 🐳 Droidspaces & NTSync | Optional container support with NTSync kernel compatibility |
 | 🔌 Faster SDP charging | Allow 900mA instead of 500mA for (SDP) USB data ports. (Host data port must support 900mA [USB 3.0 ports]) |
 | ♆♆ USB-ADB Gating | Control adb state based on USB connection state |
+| 🧭 ADIOS I/O Scheduler | Adaptive I/O scheduler for lower latency under storage load (default elevator; not available on 6.1.57/6.1.75 kernels) |
 
 ## 🚀 Usage
 
@@ -99,6 +100,7 @@ A commit is a hash string representing the state of a repository at a specific p
 - [Re-Kernel](https://github.com/Sakion-Team/Re-Kernel)
 - [NoMount](https://github.com/maxsteeel/nomount)
 - [Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)
+- [ADIOS](https://github.com/firelzrd/adios)
 - [ZyCromerZ/Clang](https://github.com/ZyCromerZ/Clang) (build compiler)
 - [OnePlusOSS](https://github.com/OnePlusOSS) (kernel sources) & [CodeLinaro](https://git.codelinaro.org/) (prebuilt toolchains)
 
@@ -151,7 +153,7 @@ A commit is a hash string representing the state of a repository at a specific p
 
 | 工作流 | 用途 | 说明 |
 |:---|:---|:---|
-| `build-kernel-release.yml` | 批量构建 & 可选发布 | 选择 `ColorOS15+16+17` / `ColorOS15+16` / `ColorOS15` / `ColorOS16` / `ColorOS17` 或 GKI 过滤 |
+| `build-kernel-release.yml` | 批量构建 & 可选发布 | 选择 `ColorOS15+16+17` / `ColorOS16+17` / `ColorOS15+16` / `ColorOS15` / `ColorOS16` / `ColorOS17` 或 GKI 过滤 |
 | `oneplus-custom.yml` | 自定义单设备构建 | 159 个设备版本、自定义内核版本名与构建时间 |
 
 ## ✨ 功能特性
@@ -174,6 +176,7 @@ A commit is a hash string representing the state of a repository at a specific p
 | 🐳 Droidspaces & NTSync | 可选容器支持及 NTSync 内核兼容补丁 |
 | 🔌 Faster SDP charging | 允许 (SDP) USB 数据口使用 900 mA 而非 500 mA（主机数据口需支持 900 mA [USB 3.0 端口]） |
 | ♆♆ USB-ADB Gating | 根据 USB 连接状态控制 adb 开关 |
+| 🧭 ADIOS I/O 调度器 | 自适应 I/O 调度器，可降低高存储负载下的 I/O 延迟（默认启用，6.1.57 和 6.1.75 内核不支持） |
 
 ## 🚀 用途
 
@@ -224,6 +227,7 @@ A commit is a hash string representing the state of a repository at a specific p
 - [Re-Kernel](https://github.com/Sakion-Team/Re-Kernel)
 - [NoMount](https://github.com/maxsteeel/nomount)
 - [Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)
+- [ADIOS](https://github.com/firelzrd/adios)
 - [ZyCromerZ/Clang](https://github.com/ZyCromerZ/Clang)（构建编译器）
 - [OnePlusOSS](https://github.com/OnePlusOSS)（内核源码）& [CodeLinaro](https://git.codelinaro.org/)（预构建工具链）
 

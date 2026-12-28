@@ -127,6 +127,33 @@ fi
 python3 "$GITHUB_WORKSPACE/scripts/susfs_compat/preserve_seccomp.py" \
   "$KSU_VARIANT" kernel/hook/setuid_hook.c
 
+# setup-official-ksu.sh has already checked this version against the manager.
+# Patch after SUSFS so older, pinned driver patches still match their Kbuild context.
+[[ "$KSUVER" =~ ^[0-9]+$ ]] || { echo "::error::Invalid manager version"; exit 1; }
+if grep -qE '^DKSU_VERSION=' kernel/Makefile; then
+  sed -i -E "s/^DKSU_VERSION=.*/DKSU_VERSION=$KSUVER/" kernel/Makefile
+  grep -Fxq "DKSU_VERSION=$KSUVER" kernel/Makefile || { echo "::error::Makefile version mismatch"; exit 1; }
+else
+  # Modern drivers have separate flags for git and fallback builds.
+  sed -i -E 's/(-DKSU_VERSION=)(\$\(KSU_VERSION(_FALLBACK)?\)|[0-9]+)([[:space:]]|$)/\1'"$KSUVER"'\4/g' kernel/Kbuild
+  if ! grep -Eq -- "-DKSU_VERSION=$KSUVER([[:space:]]|$)" kernel/Kbuild ||
+     grep -F -- '-DKSU_VERSION=' kernel/Kbuild | grep -Ev -- "-DKSU_VERSION=$KSUVER([[:space:]]|$)"; then
+    echo "::error::Could not set the $KSU_VARIANT Kbuild version"
+    exit 1
+  fi
+fi
+
 # On newer out-of-tree builds src may already include the path to srctree.
 sed -i 's|^KSU_KERNEL_DIR := $(srctree)/$(src)$|KSU_KERNEL_DIR := $(if $(wildcard $(srctree)/$(src)/Kbuild),$(srctree)/$(src),$(src))|' kernel/Kbuild
+if [[ "$(printf '%s\n' 6.12 "$KERNEL_VER" | sort -V | head -n1)" == 6.12 ]]; then
+  sed -i -E '/^KSU_KERNEL_DIR := .*[$][(]src[)]/s/^KSU_KERNEL_DIR := (.*)$/KSU_KERNEL_DIR := $(abspath \1)/' kernel/Kbuild
+  if ! grep -Fq -- '-I$(KSU_KERNEL_DIR)/include/uapi' kernel/Kbuild; then
+    sed -i '/^ccflags-y .* -I$(KSU_KERNEL_DIR)\/include$/s@$@ -I$(KSU_KERNEL_DIR)/include/uapi@' kernel/Kbuild
+  fi
+  if ! grep -Fq 'KSU_KERNEL_DIR := $(abspath ' kernel/Kbuild ||
+     ! grep -Fq -- '-I$(KSU_KERNEL_DIR)/include/uapi' kernel/Kbuild; then
+    echo "::error::Unexpected $KSU_VARIANT Kbuild include paths for $KERNEL_VER"
+    exit 1
+  fi
+fi
 echo "$KSU_VARIANT $KSUVER using SUSFS inline hooks ($sus_version)"

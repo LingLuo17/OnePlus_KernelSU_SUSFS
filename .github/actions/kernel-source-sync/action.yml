@@ -41,6 +41,7 @@ runs:
         import time
         import glob
         import random
+        import threading
         from concurrent.futures import ThreadPoolExecutor
         
         MAX_WORKERS = (os.cpu_count() or 2) * 4
@@ -54,7 +55,9 @@ runs:
             "AnyKernel3": "AnyKernel3"
         }
         DEBUG = os.environ.get("DEBUG", "false").lower() == "true"
-        aria_quiet_flags = "--quiet --summary-interval=0" if not DEBUG else ""
+        # Split and direct toolchain archives can each occupy several GB of tmpfs.
+        large_download = threading.Semaphore(1)
+        aria_quiet_flags = "--console-log-level=error --summary-interval=0" if not DEBUG else ""
         
         curl_headers = (
             "-H 'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' "
@@ -79,6 +82,7 @@ runs:
             start_time = time.time()
             MAX_ATTEMPTS = 3
             for attempt in range(1, MAX_ATTEMPTS + 1):
+                large_download_held = False
                 shm_workspace = tempfile.mkdtemp(prefix="sync_", dir="/dev/shm")
                 
                 print(f"Syncing: {name} -> {path}")
@@ -95,18 +99,16 @@ runs:
                         base_filename = f"{label}-{rev}.tar.gz"
                         BASE_URL = f"https://github.com/{TARGET_REPO}/releases/download/toolchain-cache"
 
-                        if name == "kernel_platform/prebuilts/build-tools":
-                            # Use the mirrored archive; this GitLab endpoint rejects aria2 requests.
-                            archive_path = os.path.join(shm_workspace, base_filename)
-                            subprocess.run(f"curl -fLsS --retry 5 --retry-all-errors --connect-timeout 30 --max-time 600 -o {archive_path} {BASE_URL}/{base_filename}", shell=True, check=True)
-                            found_in_cache = True
-                    if label and not found_in_cache:
-                        
                         check_single = f"curl -IsL {curl_headers} --retry 10 --connect-timeout 30 --max-time 120 -o /dev/null -w '%{{http_code}}' {BASE_URL}/{base_filename}"
                         if subprocess.check_output(check_single, shell=True, timeout=180).decode().strip() == "200":
                             if DEBUG: print(f"  [CACHE] Downloading single file: {base_filename}")
-                            aria_cmd = f"aria2c -x16 -s16 -k1M -j16 --retry-wait=5 --max-tries=10 -d {shm_workspace} --file-allocation=none {aria_quiet_flags} {aria2_headers} -o {base_filename} {BASE_URL}/{base_filename}"
-                            subprocess.run(aria_cmd, shell=True, check=True, capture_output=not DEBUG, timeout=2700)
+                            if name == "kernel_platform/prebuilts/build-tools":
+                                # This mirror rejects aria2 on some runners.
+                                archive = os.path.join(shm_workspace, base_filename)
+                                subprocess.run(["curl", "-fLsS", "--retry", "5", "--retry-all-errors", "--connect-timeout", "30", "--max-time", "600", "-o", archive, f"{BASE_URL}/{base_filename}"], check=True)
+                            else:
+                                aria_cmd = f"aria2c -x16 -s16 -k1M -j16 --retry-wait=5 --max-tries=10 -d {shm_workspace} --file-allocation=none {aria_quiet_flags} {aria2_headers} -o {base_filename} {BASE_URL}/{base_filename}"
+                                subprocess.run(aria_cmd, shell=True, check=True, capture_output=not DEBUG, timeout=2700)
                             found_in_cache = True
                         else:
                             if DEBUG: print(f"  [CACHE] Single file not found, checking parts for {base_filename}...")
@@ -122,7 +124,7 @@ runs:
                             if parts_to_download:
                                 if DEBUG: print(f"  [CACHE] Found {len(parts_to_download)} parts. Downloading...")
                                 
-                                input_file_path = f"{base_filename}.urls"
+                                input_file_path = os.path.join(shm_workspace, "parts.urls")
                                 with open(input_file_path, "w") as f:
                                     for part_url in parts_to_download:
                                         p_suffix = part_url.split('.part')[-1]
@@ -135,15 +137,15 @@ runs:
                                     f"--input-file={input_file_path}"
                                 )
                                 
+                                large_download.acquire()
+                                large_download_held = True
                                 subprocess.run(aria_bulk_cmd, shell=True, check=True, capture_output=not DEBUG, timeout=2700)
                                 os.remove(input_file_path)
                                 found_in_cache = True
                             
                         if not found_in_cache:
-                            print(f"::error::[FATAL ERROR] Toolchain {base_filename} NOT FOUND in GitHub Release cache!")
-                            print(f"::error::[FATAL ERROR] Please run the Mirror Toolchains workflow first to populate the toolchain cache!")
-                            return False
-                    
+                            print(f"::warning::No cache for {base_filename}, downloading directly from upstream")
+
                     if found_in_cache:
                         parts = sorted(glob.glob(os.path.join(shm_workspace, f"*.part*")))
                         source = f"cat {' '.join(parts)} | " if parts else f"cat {os.path.join(shm_workspace, base_filename)} | "
@@ -157,9 +159,15 @@ runs:
                         if "git.codelinaro.org" in url:
                             req_headers += "--header='Referer: https://git.codelinaro.org/' "
 
+                        if label:
+                            large_download.acquire()
+                            large_download_held = True
                         aria_cmd = f"aria2c -x1 -s1 --allow-overwrite=true --retry-wait=3 --max-tries=10 -d {shm_workspace} -o {direct_file} {aria_quiet_flags} {req_headers} '{url}'"
                         if DEBUG: print(f"  [DIRECT] Fetching: {url}")
-                        subprocess.run(aria_cmd, shell=True, check=True, capture_output=not DEBUG, timeout=2700)
+                        if name == "kernel_platform/prebuilts/build-tools":
+                            subprocess.run(["curl", "-fLsS", "--retry", "3", "--max-time", "600", "-o", archive_path, url], check=True)
+                        else:
+                            subprocess.run(aria_cmd, shell=True, check=True, capture_output=not DEBUG, timeout=2700)
                         extract_cmd = f"tar -I 'pigz -p {NPROC} -b 256' -x --record-size=1M -f {archive_path} -C {path} {strip}"
                         subprocess.run(extract_cmd, shell=True, check=True, timeout=900)
                     
@@ -179,8 +187,9 @@ runs:
                     if attempt < MAX_ATTEMPTS:
                         time.sleep(random.uniform(2, 6) * attempt)
                 finally:
-                    if os.path.exists(shm_workspace):
-                        shutil.rmtree(shm_workspace, ignore_errors=True)
+                    shutil.rmtree(shm_workspace, ignore_errors=True)
+                    if large_download_held:
+                        large_download.release()
             return False
         
         global_start = time.time()
@@ -219,9 +228,6 @@ runs:
             elif "git.codelinaro.org" in base_url:
                 short_name = name.rstrip('/').split('/')[-1]
                 url = f"{base_url}/{name}/-/archive/{rev}/{short_name}-{rev}.tar.gz"
-                if name == "kernel_platform/prebuilts/build-tools":
-                    # The GitLab direct archive is rejected; use the mirrored cache.
-                    url = f"https://github.com/{TARGET_REPO}/releases/download/toolchain-cache/build-tools-{rev}.tar.gz"
                 strip = "--strip-components=1"
             else:
                 continue

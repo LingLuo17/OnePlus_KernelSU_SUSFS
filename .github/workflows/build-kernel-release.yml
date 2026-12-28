@@ -23,6 +23,7 @@ on:
         options:
           - ColorOS15+16+17
           - CANARY
+          - ColorOS16+17
           - ColorOS15+16
           - ColorOS15
           - ColorOS16
@@ -132,7 +133,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 📥 Checkout Code (to access configs/)
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           sparse-checkout: |
             configs/
@@ -216,6 +217,9 @@ jobs:
               ;;
             ColorOS15+16+17|C15+16+17)
               jq_filter='map(select(.os_version == "C15" or .os_version == "C16" or .os_version == "C17"))'
+              ;;
+            ColorOS16+17|C16+17)
+              jq_filter='map(select(.os_version == "C16" or .os_version == "C17"))'
               ;;
             ColorOS15+16|C15+16)
               jq_filter="map(select(.os_version == \"C15\" or .os_version == \"C16\"))"
@@ -741,7 +745,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: scripts/
           persist-credentials: false
@@ -796,7 +800,7 @@ jobs:
       matrix: ${{ fromJSON(needs.set-op-model.outputs.matrix) }}
     steps:
       - name: 📥 Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
@@ -957,15 +961,15 @@ jobs:
               "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
               "CCACHE_NOHASHDIR=true"
               "CCACHE_IGNOREOPTIONS=--sysroot*"
-              "CCACHE_COMPRESSION=true"
-              "CCACHE_COMPRESSION_LEVEL=3"
+              "CCACHE_COMPRESS=true"
+              "CCACHE_COMPRESSLEVEL=3"
               "CCACHE_DIRECT=true"
-              "CCACHE_FILE_CLONE=true"
-              "CCACHE_INODE_CACHE=true"
+              "CCACHE_FILECLONE=true"
+              "CCACHE_INODECACHE=true"
               "CCACHE_IS_KERNEL_COMPILING=true"
               "CCACHE_UMASK=002"
               "CCACHE_LOGFILE=${CCACHE_LOG}"
-              "CCACHE_SLOPPINESS=file_macro,time_macros,include_file_mtime,include_file_ctime,pch_defines,system_headers,locale"
+              "CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime,pch_defines,system_headers,locale"
             )
             
             for setting in "${SETTINGS[@]}"; do
@@ -973,7 +977,7 @@ jobs:
               echo "$setting" >> "$GITHUB_ENV"
             done
             
-            if ccache --help 2>&1 | grep -q 'depend_mode'; then
+            if ccache -p 2>/dev/null | grep 'depend_mode' >/dev/null; then
               export CCACHE_DEPEND=true
               echo "CCACHE_DEPEND=true" >> "$GITHUB_ENV"
             fi
@@ -1375,6 +1379,18 @@ jobs:
 
           echo "RELEASE_NAME=OnePlus Kernel: ${ksu_type} ${ksu_ver_global} + SUSFS ${SUSFS_BASE_VERSION}" >> "$GITHUB_ENV"
 
+          feature_models() {
+            jq -r --arg feature "$1" '
+              def models: map("\(.model) (\(.os_version))") | sort | join("、");
+              map(select(.[$feature])) as $enabled |
+              if ($enabled | length) == 0 then "未启用"
+              elif ($enabled | length) == length then "全部设备"
+              elif ($enabled | length) > length / 2 then
+                "除 " + (map(select(.[$feature] | not)) | models) + " 外均启用"
+              else ($enabled | models) end
+            ' <<< "$JSON_BUILD_DATA"
+          }
+
           # Common features across ALL devices in this build (intersection)
           CF=()
           jq -e 'all(.[]; (.unicode  // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("🔧 Unicode Fix")
@@ -1430,6 +1446,7 @@ jobs:
           | 优化级别 | $OPTIMIZE_LEVEL |
           | MLGO | $( [ "$MLGO" = "true" ] && echo "开启" || echo "未开启" ) |
           | 功能 | $COMMON_FEATURES |
+          | ADIOS I/O 调度器 | $(feature_models adios) |
           EOF
           
           # SUSFS commit list for the collapsible section
