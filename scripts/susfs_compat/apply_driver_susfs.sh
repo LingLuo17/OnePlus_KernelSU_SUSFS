@@ -12,7 +12,15 @@ apply_patch() {
   patch -p1 --batch --forward --no-backup-if-mismatch < "$1"
 }
 
-# KernelSU #4128 and #4129 changed code that the v2.4.0 patch replaces.
+# Newer Next bundles handle rules.c and sepolicy.c together. Applying the
+# legacy adjustments first leaves the combined fix with reversed hunks.
+next_combined_fix=false
+if [[ "$KSU_VARIANT" == KernelSU-Next && -s "$fixes/fix_rules.c.patch" ]] &&
+   grep -Fxq '+++ b/kernel/selinux/sepolicy.c' "$fixes/fix_rules.c.patch"; then
+  next_combined_fix=true
+fi
+
+# KernelSU #4128, #4129 and #4141 changed code that the v2.4.0 patch replaces.
 # Match both the patch and the incoming blobs before restoring its inputs.
 # Next has its own rules.c. Keep sepolicy.c and the manager checkout intact.
 if grep -qF 'index 9d4dd6ff..a9ed3bb1 ' "$driver_patch" &&
@@ -28,10 +36,12 @@ if grep -qF 'index 9d4dd6ff..a9ed3bb1 ' "$driver_patch" &&
   esac
   files=()
   case "$(git hash-object kernel/feature/selinux_hide.c)" in
-    f6cf64175f293c0bd4e91757ee6bf31ab3f51e7e|e87e3a2490cce1ddb981cb066800a309eda9b472)
+    f6cf64175f293c0bd4e91757ee6bf31ab3f51e7e|\
+    e87e3a2490cce1ddb981cb066800a309eda9b472|\
+    a2c3505b4a912172166bd3d562be584e85ab3a3a)
       files+=(kernel/feature/selinux_hide.c) ;;
   esac
-  if [[ "$(git hash-object kernel/selinux/rules.c)" == "$rules_blob" ]]; then
+  if [[ "$next_combined_fix" == false && "$(git hash-object kernel/selinux/rules.c)" == "$rules_blob" ]]; then
     files+=(kernel/selinux/rules.c)
   fi
   if (( ${#files[@]} )); then
@@ -77,7 +87,8 @@ case "$KSU_VARIANT" in
 
       # Next's add_type() has cleanup labels after the success return. Match
       # that context exactly so patch cannot drift into another function.
-      if grep -qF 'index 54bc1b9b..15745877 ' "$driver_patch" &&
+      if [[ "$next_combined_fix" == false ]] &&
+         grep -qF 'index 54bc1b9b..15745877 ' "$driver_patch" &&
          grep -qx 'out_free:' kernel/selinux/sepolicy.c; then
         sed -i '/^@@ .* @@ static bool add_type(/,/^diff --git / {
           /^     return true;$/ {
