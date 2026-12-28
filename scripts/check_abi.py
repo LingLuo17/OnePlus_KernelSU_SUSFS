@@ -1,20 +1,17 @@
 #!/usr/bin/env python3
-"""Warn-only ABI CRC checker for kernel builds.
+"""Report-only ABI CRC checker for kernel builds.
 
 Compares a build's exported-symbol CRCs (Module.symvers, or
 vmlinux.symvers on Image-only builds) against:
 
   * the GKI ABI reference shipped in the kernel source itself
     (gki/aarch64/abi.stg or android/abi_gki_aarch64.* depending on KMI),
-    with symbols listed in the sibling *.allowed_breaks file downgraded
-    to notes instead of warnings, and
+    with allowed differences from the sibling *.allowed_breaks file
+    listed separately in the report, and
   * the previous release's CRC map for the same device entry.
 
-Every other difference (CRC changed, symbol missing, symbol added vs the
-previous release) is emitted as a GitHub Actions ::warning:: and written
-in full to the report file. This script never fails `check` mode: a
-broken vendor module should be visible in CI, not pass silently, but a
-checker problem must never break a kernel build either.
+Differences are logged as plain text and recorded in full in the report.
+The check is informational and emits no GitHub Actions annotations.
 
 Usage:
   check_abi.py convert <raw.xml|raw.stg> <out.tsv>
@@ -136,8 +133,7 @@ def convert_gki(raw_path, out_path):
 
 
 def warn_diff(label, category, symbols, report, collector=None):
-    """Detail lines for the log/report; the single ::warning:: annotation
-    is emitted once by the caller (see summary in run_check)."""
+    """Write the full report and a capped list of differences to the log."""
     report.append(f"{category} ({len(symbols)}):")
     for sym in symbols:
         report.append(f"  {sym}")
@@ -163,7 +159,7 @@ def run_check(args):
         msg = "no candidate symbol CRCs found (looked for Module.symvers / vmlinux.symvers)"
         report.append(f"GKI: skipped ({msg})")
         report.append("PREV: skipped (no candidate)")
-        print(f"::warning::ABI[{args.label}] {msg}")
+        print(f"ABI[{args.label}] {msg}")
     else:
         if args.save_candidate:
             saved = [f"0x{crc:08x}\t{name}" for name, crc in sorted(candidate.items())]
@@ -244,7 +240,7 @@ def run_check(args):
             report.append("GKI: skipped (no abi.stg/abi_gki_aarch64.* found in kernel source)")
             gki_note = "GKI comparison skipped (no reference)"
 
-        # --- vs previous release (warn on ALL changes) ---
+        # --- vs previous release (report all changes) ---
         if args.prev_symvers and Path(args.prev_symvers).is_file():
             prev = parse_symvers(args.prev_symvers)
             if not prev:
@@ -268,8 +264,7 @@ def run_check(args):
             report.append("PREV: skipped (no previous-release symvers for this entry)")
             prev_note = "previous-release comparison skipped (no baseline)"
 
-        # Single summary annotation per leg: what was compared, plus any
-        # skipped comparisons folded in, so logs stay trackable.
+        # Keep the summary in the build log alongside the per-symbol details.
         vs = "/".join(compared)
         notes = "; ".join(n for n in (gki_note, prev_note) if n)
         tail = f"; {notes}" if notes else ""
@@ -283,9 +278,7 @@ def run_check(args):
                         shown += f", ... (+{len(syms) - 10} more)"
                     parts.append(f"{cat}: {shown}")
                 detail = " (" + "; ".join(parts) + ")"
-            print(f"::warning::ABI[{args.label}] {total_issues} ABI change(s)" + (f" vs {vs}" if vs else "") + f" - see abi-check report{detail}{tail}")
-        else:
-            print(f"::notice::ABI[{args.label}] clean" + (f" vs {vs}" if vs else "") + f" ({len(candidate)} symbols checked){tail}")
+            print(f"ABI[{args.label}] {total_issues} ABI change(s)" + (f" vs {vs}" if vs else "") + f" - see abi-check report{detail}{tail}")
 
     if args.report:
         Path(args.report).write_text("\n".join(report) + "\n")
@@ -300,7 +293,7 @@ def main():
     p_conv.add_argument("raw")
     p_conv.add_argument("out")
 
-    p_check = sub.add_parser("check", help="warn-only CRC comparison (always exits 0)")
+    p_check = sub.add_parser("check", help="report-only CRC comparison")
     p_check.add_argument("--label", required=True)
     p_check.add_argument("--report")
     p_check.add_argument("--candidate-symvers")

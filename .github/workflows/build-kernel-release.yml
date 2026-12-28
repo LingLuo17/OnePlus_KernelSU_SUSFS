@@ -1379,41 +1379,14 @@ jobs:
 
           echo "RELEASE_NAME=OnePlus Kernel: ${ksu_type} ${ksu_ver_global} + SUSFS ${SUSFS_BASE_VERSION}" >> "$GITHUB_ENV"
 
-          feature_models() {
-            jq -r --arg feature "$1" '
-              def models: map("\(.model) (\(.os_version))") | sort | join("、");
-              map(select(.[$feature])) as $enabled |
-              if ($enabled | length) == 0 then "未启用"
-              elif ($enabled | length) == length then "全部设备"
-              elif ($enabled | length) > length / 2 then
-                "除 " + (map(select(.[$feature] | not)) | models) + " 外均启用"
-              else ($enabled | models) end
-            ' <<< "$JSON_BUILD_DATA"
-          }
-
-          # Common features across ALL devices in this build (intersection)
+          # Show common features and ADIOS when available in this release.
           CF=()
           jq -e 'all(.[]; (.unicode  // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("🔧 Unicode Fix")
           jq -e 'all(.[]; (.sdp900ma // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("🔌 Faster SDP Charging")
           jq -e 'all(.[]; (.usbadb_gate // false) == true)' <<< "$JSON_BUILD_DATA" >/dev/null 2>&1 && CF+=("♆♆ USB-ADB Gate")
-          if [ ${#CF[@]} -gt 0 ]; then
-            COMMON_FEATURES=""
-            count=0
-            for item in "${CF[@]}"; do
-              count=$((count + 1))
-              COMMON_FEATURES+="$item"
-              if [ $count -lt ${#CF[@]} ]; then
-                if [ $((count % 3)) -eq 0 ]; then
-                  COMMON_FEATURES+="<br>"
-                else
-                  COMMON_FEATURES+="   "
-                fi
-              fi
-            done
-          else
-            COMMON_FEATURES="按设备而异"
-          fi
-
+          jq -e 'any(.[]; .adios == true)' <<< "$JSON_BUILD_DATA" >/dev/null && CF+=("🧭 ADIOS I/O Scheduler")
+          COMMON_FEATURES="${CF[*]}"
+          COMMON_FEATURES="${COMMON_FEATURES:-按设备而异}"
 
           cat << EOF > release_notes.md
           ## OnePlus Kernel Release
@@ -1435,7 +1408,6 @@ jobs:
           | KernelSU 变体 | $ksu_type |
           | KernelSU 版本 | $ksu_ver_global |
           | SUSFS | $SUSFS_BASE_VERSION |
-          | kernel_patches 提交 | ${{ needs.set-op-model.outputs.kernel_patches_resolved_hash }} |
           | Hook 类型 | SUSFS Inline Hooks |
           | LTO | thin |
           | BBG 基带保护 | ${{ inputs.enable_bbg && '开启' || '未开启' }} |
@@ -1446,7 +1418,6 @@ jobs:
           | 优化级别 | $OPTIMIZE_LEVEL |
           | MLGO | $( [ "$MLGO" = "true" ] && echo "开启" || echo "未开启" ) |
           | 功能 | $COMMON_FEATURES |
-          | ADIOS I/O 调度器 | $(feature_models adios) |
           EOF
           
           # SUSFS commit list for the collapsible section
@@ -1578,14 +1549,14 @@ jobs:
             abi_tars+=("$t")
           done
           if [ ${#abi_tars[@]} -eq 0 ]; then
-            echo "::warning::No per-device ABI symvers artifacts found; skipping abi-symvers.tar.gz upload"
+            echo "No per-device ABI symvers artifacts found; skipping abi-symvers.tar.gz upload"
             exit 0
           fi
           mkdir -p abi-pack
           for t in "${abi_tars[@]}"; do
             entry=$(basename "$t" .tar.gz)
             mkdir -p "abi-pack/$entry"
-            tar -xzf "$t" -C "abi-pack/$entry" || echo "::warning::Failed to unpack $t"
+            tar -xzf "$t" -C "abi-pack/$entry" || echo "Failed to unpack $t"
           done
           tar -czf abi-symvers.tar.gz -C abi-pack .
           echo "Uploading abi-symvers.tar.gz (${#abi_tars[@]} device entries) to ${{ env.NEW_TAG }}..."

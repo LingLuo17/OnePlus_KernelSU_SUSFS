@@ -3431,12 +3431,12 @@ runs:
         echo ""
         echo "::endgroup::"
 
-    - name: 🔎 ABI CRC check (warn-only)
+    - name: 🔎 ABI CRC check (report only)
       continue-on-error: true
       shell: bash
       run: |
         set -uo pipefail
-        echo "::group::ABI CRC check (warn-only)"
+        echo "::group::ABI CRC check (report only)"
 
         CHECKER=""
         for cand in \
@@ -3449,7 +3449,7 @@ runs:
           fi
         done
         if [ -z "$CHECKER" ]; then
-          echo "::warning::scripts/check_abi.py not found; skipping ABI check"
+          echo "scripts/check_abi.py not found; skipping ABI check"
           echo "::endgroup::"
           exit 0
         fi
@@ -3504,13 +3504,13 @@ runs:
         fi
 
         # Missing prev baseline / GKI reference is folded into the
-        # checker's single summary annotation (no separate notices).
+        # checker's log summary when ABI changes are found.
         PREV_FILE="${{ inputs.abi_prev_symvers_dir }}/${ENTRY}/Module.symvers"
         if [ -n "${{ inputs.abi_prev_symvers_dir }}" ] && [ -f "$PREV_FILE" ]; then
           ARGS+=(--prev-symvers "$PREV_FILE")
         fi
 
-        python3 "$CHECKER" check "${ARGS[@]}" || echo "::warning::ABI checker failed for ${ENTRY} (continuing)"
+        python3 "$CHECKER" check "${ARGS[@]}" || echo "ABI checker failed for ${ENTRY} (continuing)"
 
         STAGE_FILES=()
         [ -f "$ABI_STAGE/Module.symvers" ] && STAGE_FILES+=(Module.symvers)
@@ -3530,7 +3530,7 @@ runs:
         archive: false
         compression-level: 0
         retention-days: 7
-        if-no-files-found: warn
+        if-no-files-found: ignore
 
     - name: 📊 ccache Post-Build Statistics
       id: ccache_stats
