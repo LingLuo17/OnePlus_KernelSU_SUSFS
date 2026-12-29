@@ -18,6 +18,46 @@ class PatchTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.patch = self.root / "source.patch"
 
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("patch"), "requires bash and patch")
+    def test_next_unified_port(self):
+        # A unified bundle has no per-file fixes and needs no generic driver patch.
+        kernel = self.root / "kernel"
+        fixes = self.root / "next/susfs_fix_patches/v2.4.0"
+        headers = self.root / "kernel_patches/include/linux"
+        for folder in (kernel / "hook", fixes, headers):
+            folder.mkdir(parents=True)
+        (headers / "susfs.h").write_bytes(b'#define SUSFS_VERSION "v2.4.0"\n')
+        (kernel / "Kbuild").write_bytes(b"ccflags-y += -DKSU_VERSION=0\n")
+        (kernel / "Kconfig").write_bytes(b"config KSU\n")
+        (kernel / "hook/setuid_hook.c").write_bytes(b"""static int handle_zygote_setresuid(uid_t ruid, bool isNext) {
+    if (likely(ksu_is_manager_appid_valid()) && unlikely(is_uid_manager(ruid))) {
+        ksu_install_fd();
+        return 0;
+    }
+}
+""")
+        port = fixes / "0001-susfs-port-to-kernelsu-next-dev.patch"
+        header = b"--- a/kernel/Kconfig\n+++ b/kernel/Kconfig\n"
+        (fixes / "overwrite_hook_mode.patch").write_bytes(
+            header + b"@@ -2 +2 @@\n-config TEMP\n+config KSU_SUSFS\n"
+        )
+        env = dict(os.environ, KSU_VARIANT="KernelSU-Next", KSUVER="33778", KERNEL_VER="6.1",
+                   KSU_FOLDER=self.root.as_posix(), KERNEL_PATCHES_FOLDER=self.root.as_posix(),
+                   SUSFS_FOLDER=self.root.as_posix(), GITHUB_WORKSPACE=SCRIPTS.parent.as_posix())
+        args = ["bash", (SCRIPTS / "susfs_compat/apply_driver_susfs.sh").as_posix()]
+        port.write_bytes(header + b"@@ -1 +1 @@\n-mismatch\n+config TEMP\n")
+        failure = subprocess.run(args, cwd=self.root, env=env, capture_output=True)
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertIn(b"Unified v2.4.0 patch", failure.stdout)
+        self.assertEqual((kernel / "Kconfig").read_bytes(), b"config KSU\n")
+
+        port.write_bytes(header + b"@@ -1 +1,2 @@\n config KSU\n+config TEMP\n")
+        result = subprocess.run(args, cwd=self.root, env=env, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(b"-DKSU_VERSION=33778", (kernel / "Kbuild").read_bytes())
+        self.assertIn(b"config KSU_SUSFS\n", (kernel / "Kconfig").read_bytes())
+        self.assertFalse(list(kernel.rglob("*.rej")))
+
     def test_driver_references(self):
         self.patch.write_text("""diff --git a/kernel/test.c b/kernel/test.c
 +static int ksu_local;

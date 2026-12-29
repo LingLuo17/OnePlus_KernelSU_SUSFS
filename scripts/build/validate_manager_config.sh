@@ -9,7 +9,7 @@ required=(KSU KSU_SUSFS)
 case "$manager" in
   KernelSU|KernelSU-Next|BakaSU) ;;
   SukiSU-Nova) required+=(KSU_SUSFS_INLINE_HOOK) ;;
-  FinaSU) required+=(KSU_HOOK_SUSFS_INLINE) ;;
+  FinaSU) required+=(KSU_HOOK_SUSFS_INLINE KSU_SUSFS_SUS_PATH) ;;
   *) echo "::error::Unknown KernelSU variant: $manager"; exit 1 ;;
 esac
 

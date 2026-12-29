@@ -285,12 +285,6 @@ runs:
         KSU_VARIANT: ${{ inputs.ksu_type }}
       run: bash -eo pipefail "$GITHUB_ACTION_PATH/../../../scripts/susfs_compat/apply_susfs.sh"
 
-    - name: Disable standalone FinaSU Path Hide
-      shell: bash
-      if: ${{ inputs.ksu_type == 'FinaSU' }}
-      working-directory: ${{ env.KERNEL_PLATFORM_FOLDER }}
-      run: python3 "$GITHUB_WORKSPACE/scripts/finasu_compat/disable_path_hide.py"
-
     - name: Apply Kernel Compatibility Fixes
       shell: bash
       run: |

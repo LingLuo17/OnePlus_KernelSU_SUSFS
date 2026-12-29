@@ -18,7 +18,7 @@ for manager in KernelSU KernelSU-Next SukiSU-Nova BakaSU FinaSU; do
   required=(CONFIG_KSU CONFIG_KSU_SUSFS)
   case "$manager" in
     SukiSU-Nova) required+=(CONFIG_KSU_SUSFS_INLINE_HOOK) ;;
-    FinaSU) required+=(CONFIG_KSU_HOOK_SUSFS_INLINE) ;;
+    FinaSU) required+=(CONFIG_KSU_HOOK_SUSFS_INLINE CONFIG_KSU_SUSFS_SUS_PATH) ;;
   esac
   printf '%s=y\n' "${required[@]}" > "$tmp/valid"
   bash "$validator" "$manager" "$tmp/valid"

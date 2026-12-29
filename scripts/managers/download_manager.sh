@@ -60,37 +60,56 @@ actions_json() {
   curl -fsSL --retry 3 --max-time 30 -H "Authorization: Bearer $GH_TOKEN" "$ACTIONS_API/$1"
 }
 
+manager_build_succeeded() {
+  local run
+  run=$(actions_json "runs/$MANAGER_BUILD_ID") || return 1
+  jq -e --arg sha "$MANAGER_HEAD_SHA" --arg branch "$MANAGER_BRANCH" --arg workflow "$MANAGER_WORKFLOW" '
+    .path == (".github/workflows/" + $workflow) and .head_branch == $branch
+    and .head_sha == $sha and (.event == "push" or .event == "workflow_dispatch")
+  ' <<< "$run" >/dev/null || return 1
+
+  if jq -e '.conclusion == "success"' <<< "$run" >/dev/null; then
+    return 0
+  fi
+  [[ "$VARIANT" == FinaSU ]] || return 1
+  actions_json "runs/$MANAGER_BUILD_ID/jobs?per_page=100" |
+    jq -e --arg sha "$MANAGER_HEAD_SHA" '
+      any(.jobs[]; .name == "build-manager" and .head_sha == $sha and .conclusion == "success")
+    ' >/dev/null
+}
+
 download_manager_artifact() {
-  local id="$1" archive="manager-artifacts/manager.zip" selection name
+  local id="$1" archive="manager-artifacts/manager.zip" selection name version
   echo "Checking $MANAGER_BUILD_ID ($MANAGER_BRANCH, $CREATED, ${MANAGER_HEAD_SHA:0:8})"
   curl -fsSL --retry 3 --max-time 300 -H "Authorization: Bearer $GH_TOKEN" \
     -o "$archive" "$ACTIONS_API/artifacts/$id/zip" || return 1
   selection=$(python3 "$manager_dir/select_apk.py" extract "$archive" "$MANAGER_PREFIX" "$MANAGER_ABI") || return 1
-  IFS=$'\t' read -r name MANAGER_VERSION <<< "$selection"
+  IFS=$'\t' read -r name version <<< "$selection"
+  if [[ "$VARIANT" == FinaSU ]]; then
+    cert=$(python3 "$manager_dir/../finasu_compat/extract_manager_cert.py" "manager-artifacts/$name") || return 1
+  fi
+  MANAGER_VERSION=$version
   APK_FILE="manager-artifacts/$name"
   rm -f "$archive"
 }
 
 ci_manager() {
-  # 按产物上传时间查找，跳过其他分支、PR、过期产物及未成功的构建。
+  # FinaSU publishes the final manager APK from multiple upstream branches and tags.
   PAGE=1
   while :; do
     DATA=$(actions_json "artifacts?name=$MANAGER_ARTIFACT&per_page=100&page=$PAGE")
-    CANDIDATES=$(jq -r --arg name "$MANAGER_ARTIFACT" --arg branch "$KSU_BRANCH" '
+    CANDIDATES=$(jq -r --arg name "$MANAGER_ARTIFACT" --arg branch "$KSU_BRANCH" --arg variant "$VARIANT" '
       [.artifacts[]
        | select(.name == $name and .expired == false)
-       | select(.workflow_run.head_branch == $branch)
-       | select(.workflow_run.repository_id == .workflow_run.head_repository_id)]
+       | select(.workflow_run.head_branch and ($variant == "FinaSU" or .workflow_run.head_branch == $branch))
+       | select(.workflow_run.repository_id and .workflow_run.repository_id == .workflow_run.head_repository_id)
+       | select(.workflow_run.head_sha // "" | test("^[0-9a-f]{40}$"))]
       | sort_by(.created_at, .id) | reverse[]
       | [.created_at, .workflow_run.id, .workflow_run.head_sha, .workflow_run.head_branch, .id]
       | @tsv' <<< "$DATA")
     while IFS=$'\t' read -r CREATED MANAGER_BUILD_ID MANAGER_HEAD_SHA MANAGER_BRANCH ARTIFACT_ID; do
       [ -n "$ARTIFACT_ID" ] || continue
-      RUN=$(actions_json "runs/$MANAGER_BUILD_ID") || continue
-      jq -e --arg sha "$MANAGER_HEAD_SHA" --arg branch "$KSU_BRANCH" --arg workflow "$MANAGER_WORKFLOW" '
-        .path == (".github/workflows/" + $workflow) and .head_branch == $branch
-        and .head_sha == $sha and .conclusion == "success"
-        and (.event == "push" or .event == "workflow_dispatch")' <<< "$RUN" >/dev/null || continue
+      manager_build_succeeded || continue
       if download_manager_artifact "$ARTIFACT_ID"; then
         break 2
       fi
@@ -127,7 +146,9 @@ if [ -n "$REL_COUNT" ]; then
 fi
 
 if [[ "$VARIANT" == FinaSU ]]; then
-  cert=$(python3 "$manager_dir/../finasu_compat/extract_manager_cert.py" "$APK_FILE")
+  if [[ "$CHANNEL_KIND" == release ]]; then
+    cert=$(python3 "$manager_dir/../finasu_compat/extract_manager_cert.py" "$APK_FILE")
+  fi
   read -r size hash <<< "$cert"
   [[ -n "$size" && -n "$hash" ]] || { echo "::error::Missing FinaSU manager certificate"; exit 1; }
   echo "managerCertSize=$size" >> "$GITHUB_OUTPUT"

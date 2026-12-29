@@ -63,4 +63,50 @@ meta=$(sukisu_version "$fixture_sha" v3.0.1)
 [[ $(ksu_version "$(jq -r '.count' <<< "$meta")") == 35207 ]]
 if sukisu_version "$(git -C source rev-parse HEAD~1)" v3.0.1; then exit 1; fi
 
+export GH_TOKEN=fixture GITHUB_OUTPUT="$work/output" BUILD_CHANNEL=HEAD
+export manager_sha="$sha" manager_result=success trigger=push
+curl() {
+  case "${!#}" in
+    */artifacts\?*)
+      cat <<EOF
+{"artifacts":[
+  {"id":1,"created_at":"2026-01-01","name":"manager","expired":false,
+   "workflow_run":{"id":1,"repository_id":7,"head_repository_id":7,"head_branch":"$KSU_BRANCH","head_sha":"$manager_sha"}},
+  {"id":2,"created_at":"2026-01-02","name":"manager","expired":false,
+   "workflow_run":{"id":2,"repository_id":7,"head_repository_id":7,"head_branch":"$new_branch","head_sha":"$manager_sha"}}
+]}
+EOF
+      ;;
+    */runs/1|*/runs/2)
+      local result=success event=push
+      if [[ "$MANAGER_BUILD_ID" == 2 ]]; then result=failure; event=$trigger; fi
+      printf '{"path":".github/workflows/build-manager.yml","head_branch":"%s","head_sha":"%s","event":"%s","conclusion":"%s"}\n' \
+        "$MANAGER_BRANCH" "$manager_sha" "$event" "$result"
+      ;;
+    */runs/2/jobs\?*)
+      printf '{"jobs":[{"name":"build-manager","head_sha":"%s","conclusion":"%s"}]}\n' \
+        "$manager_sha" "$manager_result"
+      ;;
+    */artifacts/*/zip) : ;;
+    *) return 1 ;;
+  esac
+}
+python3() {
+  case "$1" in
+    */select_apk.py) printf 'fixture.apk\t%s\n' "$MANAGER_BUILD_ID" ;;
+    */extract_manager_cert.py) echo '0x0100 fixture' ;;
+    *) return 1 ;;
+  esac
+}
+export -f curl python3
+check_manager() {
+  : > "$GITHUB_OUTPUT"
+  KSU_VARIANT="$1" new_branch="$2" bash "$root/scripts/managers/download_manager.sh"
+  grep -Fxq "managerVer=$3" "$GITHUB_OUTPUT"
+}
+check_manager FinaSU dev 2
+manager_result=failure check_manager FinaSU dev 1
+trigger=pull_request check_manager FinaSU dev 1
+check_manager KernelSU main 1
+
 echo 'Workflow script checks passed'
