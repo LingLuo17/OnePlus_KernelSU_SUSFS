@@ -158,6 +158,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/maintenance/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Prune old workflow runs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -166,99 +171,7 @@ jobs:
           RUNS_WORKFLOW_FILTER: ${{ inputs.runs_workflow_filter }}
           KEEP_RECENT_RUNS: ${{ inputs.keep_recent_runs }}
           DAYS_TO_KEEP: ${{ inputs.days_to_keep }}
-        run: |
-          set -euo pipefail
-          FILTER="${RUNS_WORKFLOW_FILTER:-ALL}"
-          if [ -z "$FILTER" ] || [ "$FILTER" = "ALL" ]; then
-            gh run list --repo "$TARGET_REPO" --limit 1000 \
-              --json databaseId,workflowName,createdAt,status,conclusion > runs.json
-          else
-            gh api "repos/$TARGET_REPO/actions/workflows?per_page=100" --paginate \
-              | jq -s '[.[].workflows[]]' > workflows.json
-            FILTER_LC=$(printf '%s' "$FILTER" | tr '[:upper:]' '[:lower:]')
-            WORKFLOW_ID=$(jq -r --arg f "$FILTER" --arg fl "$FILTER_LC" \
-              '[.[] | select(.path == $f or (.path | ascii_downcase | contains($fl)) or (.name | ascii_downcase | contains($fl)))] | if length > 1 then error("Ambiguous workflow filter") else .[0].id // empty end' \
-              workflows.json)
-            if [ -z "$WORKFLOW_ID" ]; then
-              echo "::error::Workflow '$FILTER' not found. Use ALL or a workflow file/name, e.g. build-kernel-release.yml"
-              exit 1
-            fi
-            echo "Cleaning runs of workflow id=$WORKFLOW_ID (filter='$FILTER')"
-            gh api "repos/$TARGET_REPO/actions/workflows/$WORKFLOW_ID/runs?per_page=100" --paginate \
-              | jq -s '[.[].workflow_runs[]] | .[:1000] | map({databaseId: .id, workflowName: .name, createdAt: .created_at, status: .status, conclusion: .conclusion})' \
-              > runs.json
-          fi
-          python3 - runs.json <<'PYEOF'
-          import json, os, subprocess, sys
-          from collections import defaultdict
-          from datetime import datetime, timedelta, timezone
-
-          runs = json.load(open(sys.argv[1]))
-          dry = os.environ.get("DRY_RUN", "true").strip().lower() != "false"
-          wf_filter = os.environ.get("RUNS_WORKFLOW_FILTER", "ALL").strip() or "ALL"
-          try:
-              keep = max(0, int(float(os.environ.get("KEEP_RECENT_RUNS", "3") or "3")))
-          except ValueError:
-              keep = 3
-          try:
-              days_keep = float(os.environ.get("DAYS_TO_KEEP", "7") or "7")
-          except ValueError:
-              days_keep = 7.0
-          repo = os.environ.get("TARGET_REPO", "")
-          now = datetime.now(timezone.utc)
-          cutoff = now - timedelta(days=days_keep)
-
-          def parse_ts(s):
-              try:
-                  return datetime.fromisoformat(str(s).replace("Z", "+00:00"))
-              except Exception:
-                  return now  # unparseable -> treat as fresh, never delete
-
-          groups = defaultdict(list)
-          for r in runs:
-              groups[r.get("workflowName", "")].append(r)
-
-          candidates = []
-          for wf, items in groups.items():
-              ordered = sorted(items, key=lambda x: x.get("createdAt", ""), reverse=True)
-              for idx, r in enumerate(ordered):
-                  if idx < keep:
-                      continue
-                  if r.get("status") != "completed":
-                      continue
-                  if parse_ts(r.get("createdAt")) < cutoff:
-                      candidates.append(r)
-
-          candidates.sort(key=lambda x: x.get("createdAt", ""))
-          print(f"Workflow runs: {len(runs)} total across {len(groups)} workflows, filter={wf_filter}")
-          print(f"Mode: {'DRY-RUN' if dry else 'APPLY'}, keep_recent_runs={keep}, older than {days_keep:g} days")
-          for r in candidates:
-              age_d = (now - parse_ts(r.get("createdAt"))).total_seconds() / 86400
-              print(f"  {'WOULD DELETE' if dry else 'DELETE'}: run {r.get('databaseId')} "
-                    f"[{r.get('workflowName')}] created={r.get('createdAt')} age={age_d:.1f}d conclusion={r.get('conclusion')}")
-          print(f"Candidates: {len(candidates)} runs")
-
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary_path:
-              with open(summary_path, "a") as f:
-                  f.write(f"\n### Workflow run cleanup ({'dry-run' if dry else 'applied'})\n\n")
-                  f.write(f"- Runs scanned: {len(runs)} across {len(groups)} workflows\n")
-                  f.write(f"- Candidates (keep {keep} newest/workflow, age > {days_keep:g}d): {len(candidates)}\n")
-
-          if dry:
-              print("Dry-run: nothing deleted. Re-dispatch with dry_run=false to apply.")
-              sys.exit(0)
-
-          failures = 0
-          for r in candidates:
-              run_id = str(r.get("databaseId"))
-              res = subprocess.run(["gh", "run", "delete", run_id, "--repo", repo],
-                                   capture_output=True, text=True)
-              if res.returncode != 0:
-                  failures += 1
-                  print(f"::warning::Failed to delete run {run_id}: {res.stderr.strip()[:200]}")
-          print(f"Deleted {len(candidates) - failures}/{len(candidates)} runs, failures={failures}")
-          PYEOF
+        run: bash scripts/maintenance/prune_runs.sh
 
   prune-ccache-bucket:
     name: 🪣 Prune ccache-cache bucket
@@ -269,145 +182,24 @@ jobs:
       group: prune-ccache-cache-bucket
       cancel-in-progress: false
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/prune_cache.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Prune ccache-cache release assets
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET_REPO: ${{ github.repository }}
           DRY_RUN: ${{ inputs.dry_run }}
-          DEVICE_FILTER: ${{ inputs.device_filter }}
-          CCACHE_BUCKET_MODE: ${{ inputs.ccache_bucket_mode }}
-          CCACHE_MIN_AGE_HOURS: ${{ inputs.ccache_min_age_hours }}
+          BUCKET: ccache-cache
+          MODE: ${{ inputs.ccache_bucket_mode }}
+          SCOPE: ${{ inputs.device_filter }}
+          MIN_AGE_HOURS: ${{ inputs.ccache_min_age_hours }}
         run: |
           set -euo pipefail
-          RELEASE_ID=$(gh api "repos/$TARGET_REPO/releases/tags/ccache-cache" --jq '.id')
-          gh api "repos/$TARGET_REPO/releases/$RELEASE_ID/assets" --paginate | jq -s 'add' > assets.json
-          python3 - assets.json <<'PYEOF'
-          import json, os, re, subprocess, sys
-          from datetime import datetime, timedelta, timezone
-
-          assets = json.load(open(sys.argv[1]))
-          dry = os.environ.get("DRY_RUN", "true").strip().lower() != "false"
-          mode = os.environ.get("CCACHE_BUCKET_MODE", "off").strip().lower()
-          filt = os.environ.get("DEVICE_FILTER", "ALL").strip()
-          try:
-              min_age_h = float(os.environ.get("CCACHE_MIN_AGE_HOURS", "1") or "1")
-          except ValueError:
-              min_age_h = 1.0
-          repo = os.environ.get("TARGET_REPO", "")
-          now = datetime.now(timezone.utc)
-          cutoff = now - timedelta(hours=min_age_h)
-          if mode not in ("incomplete", "all"):
-              print(f"ccache_bucket_mode={mode!r}: skipping bucket prune.")
-              sys.exit(0)
-
-          def parse_ts(s):
-              try:
-                  return datetime.fromisoformat(str(s).replace("Z", "+00:00"))
-              except Exception:
-                  return now  # unparseable timestamp -> treat as fresh, never delete
-
-          split_re = re.compile(r"^(.+?\.(?:tzst|tar))\.part([a-z]{2})$")
-          # cache-<variant>-v3-OnePlus-<model>-<x.y.z>-Cxx-androidXX-<kernel>-<clang>
-          model_re = re.compile(r"^cache-.+?-v3-(OnePlus-.+?)(?:-\d+\.\d+\.\d+)?-C\d\d-android")
-
-          def in_scope(base):
-              if not base.startswith("cache-"):
-                  return False
-              if filt == "ALL":
-                  return True
-              if re.fullmatch(r"C\d\d", filt):
-                  return f"-{filt}-android" in base
-              if filt.startswith("android"):
-                  return f"-{filt}." in base
-              m = model_re.match(base)
-              return bool(m and m.group(1) == filt)
-
-          sets = {}
-          for a in assets:
-              name = a.get("name", "")
-              m = split_re.match(name)
-              if m:
-                  sets.setdefault(m.group(1), {"parts": {}, "single": None})["parts"][m.group(2)] = a
-              elif re.search(r"\.(tzst|tar)$", name):
-                  sets.setdefault(name, {"parts": {}, "single": None})["single"] = a
-              else:
-                  sets.setdefault(name, {"parts": {}, "single": a, "unknown": True})
-
-          def set_assets(s):
-              out = list(s["parts"].values())
-              if s.get("single") is not None:
-                  out.append(s["single"])
-              return out
-
-          def is_complete(s):
-              if s.get("unknown"):
-                  return True  # unrecognised naming: never delete in incomplete mode
-              if s.get("single") is not None:
-                  return True
-              parts = sorted(s["parts"])
-              return parts == [chr(97 + i // 26) + chr(97 + i % 26) for i in range(len(parts))]
-
-          def age_ok(s):
-              return all(parse_ts(a.get("created_at")) < cutoff for a in set_assets(s))
-
-          # incomplete mode: only broken split sets. all mode: every
-          # in-scope cache set. Complete sets are only touched in all mode.
-          candidates = []
-          age_kept = []
-          in_scope_complete = in_scope_incomplete = 0
-          for base, s in sets.items():
-              if s.get("unknown") or not in_scope(base):
-                  continue
-              comp = is_complete(s)
-              if comp:
-                  in_scope_complete += 1
-              else:
-                  in_scope_incomplete += 1
-              if mode == "incomplete" and comp:
-                  continue
-              if age_ok(s):
-                  reason = "incomplete split set" if not comp else f"all (filter={filt})"
-                  for a in set_assets(s):
-                      candidates.append((base, a, reason))
-              else:
-                  age_kept.append(base)
-
-          total_bytes = sum(int(a.get("size", 0) or 0) for _, a, _ in candidates)
-          print(f"Bucket: {len(assets)} assets, {len(sets)} sets")
-          print(f"Mode: {mode}, filter={filt}, {'DRY-RUN' if dry else 'APPLY'}, min_age_hours={min_age_h}")
-          print(f"In-scope: {in_scope_complete} complete sets, {in_scope_incomplete} incomplete sets")
-          print(f"Age-kept sets: {len(age_kept)}")
-          for base in age_kept:
-              print(f"  KEEP (too fresh): {base}")
-          for base, a, reason in sorted(candidates, key=lambda x: (x[0], x[1].get("name", ""))):
-              age_h = (now - parse_ts(a.get("created_at"))).total_seconds() / 3600
-              print(f"  {'WOULD DELETE' if dry else 'DELETE'}: {a.get('name')} [{reason}, age {age_h:.1f}h]")
-          print(f"Candidates: {len(candidates)} assets, {total_bytes / 1e9:.2f} GB")
-
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary_path:
-              with open(summary_path, "a") as f:
-                  f.write(f"\n### ccache-cache prune ({mode}, filter={filt}, {'dry-run' if dry else 'applied'})\n\n")
-                  f.write(f"- Assets scanned: {len(assets)} ({len(sets)} sets)\n")
-                  f.write(f"- In-scope complete/incomplete sets: {in_scope_complete}/{in_scope_incomplete}\n")
-                  f.write(f"- Deletion candidates: {len(candidates)} assets ({total_bytes / 1e9:.2f} GB)\n")
-                  f.write(f"- Age-kept sets: {len(age_kept)}\n")
-
-          if dry:
-              print("Dry-run: nothing deleted. Re-dispatch with dry_run=false to apply.")
-              sys.exit(0)
-
-          failures = 0
-          for _, a, _ in candidates:
-              name = a.get("name", "")
-              # Use the inspected asset ID so a newer replacement cannot be removed.
-              r = subprocess.run(["gh", "api", "--method", "DELETE", f"repos/{repo}/releases/assets/{a['id']}"],
-                                 capture_output=True, text=True)
-              if r.returncode != 0:
-                  failures += 1
-                  print(f"::warning::Failed to delete {name}: {r.stderr.strip()[:200]}")
-          print(f"Deleted {len(candidates) - failures}/{len(candidates)} candidate assets, failures={failures}")
-          PYEOF
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$BUCKET" --jq '.id')
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release/assets?per_page=100" --paginate --slurp > pages.json
+          jq 'add // []' pages.json | python3 scripts/prune_cache.py
 
   prune-toolchain-bucket:
     name: 🪣 Prune toolchain-cache bucket
@@ -418,146 +210,21 @@ jobs:
       group: prune-toolchain-cache-bucket
       cancel-in-progress: false
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/prune_cache.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Prune toolchain-cache release assets
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET_REPO: ${{ github.repository }}
           DRY_RUN: ${{ inputs.dry_run }}
-          TOOLCHAIN_BUCKET_MODE: ${{ inputs.toolchain_bucket_mode }}
-          TOOLCHAIN_FILTER: ${{ inputs.toolchain_filter }}
-          TOOLCHAIN_MIN_AGE_HOURS: ${{ inputs.toolchain_min_age_hours }}
+          BUCKET: toolchain-cache
+          MODE: ${{ inputs.toolchain_bucket_mode }}
+          SCOPE: ${{ inputs.toolchain_filter }}
+          MIN_AGE_HOURS: ${{ inputs.toolchain_min_age_hours }}
         run: |
           set -euo pipefail
-          RELEASE_ID=$(gh api "repos/$TARGET_REPO/releases/tags/toolchain-cache" --jq '.id')
-          gh api "repos/$TARGET_REPO/releases/$RELEASE_ID/assets" --paginate | jq -s 'add' > assets.json
-          python3 - assets.json <<'PYEOF'
-          import json, os, re, subprocess, sys
-          from datetime import datetime, timedelta, timezone
-
-          assets = json.load(open(sys.argv[1]))
-          dry = os.environ.get("DRY_RUN", "true").strip().lower() != "false"
-          mode = os.environ.get("TOOLCHAIN_BUCKET_MODE", "off").strip().lower()
-          filt = os.environ.get("TOOLCHAIN_FILTER", "ALL").strip()
-          try:
-              min_age_h = float(os.environ.get("TOOLCHAIN_MIN_AGE_HOURS", "1") or "1")
-          except ValueError:
-              min_age_h = 1.0
-          repo = os.environ.get("TARGET_REPO", "")
-          now = datetime.now(timezone.utc)
-          cutoff = now - timedelta(hours=min_age_h)
-          if mode not in ("incomplete", "all"):
-              print(f"toolchain_bucket_mode={mode!r}: skipping bucket prune.")
-              sys.exit(0)
-
-          def parse_ts(s):
-              try:
-                  return datetime.fromisoformat(str(s).replace("Z", "+00:00"))
-              except Exception:
-                  return now  # unparseable timestamp -> treat as fresh, never delete
-
-          # mirror-toolchains.yml uploads {label}-{rev}.tar.gz, split into
-          # .partaa/.partab/... parts when > 2 GB. Toolchain assets are global
-          # (shared by every device using that revision), so scoping is by
-          # toolchain_filter (type label or revision substring), NOT device_filter.
-          split_re = re.compile(r"^(.+?\.tar\.gz)\.part([a-z]{2})$")
-          recognized_re = re.compile(r"^(clang-tools|clang|rust|build-tools|AnyKernel3|susfs)-(.+)\.tar\.gz$")
-
-          def in_scope(base, s):
-              if s.get("unknown"):
-                  return False  # never touch unrecognised files in this bucket
-              if filt == "ALL":
-                  return True
-              kind, revision = recognized_re.fullmatch(base).groups()
-              if filt in {"clang-tools", "clang", "rust", "build-tools", "AnyKernel3", "susfs"}:
-                  return kind == filt
-              return bool(filt) and filt in revision
-
-          sets = {}
-          for a in assets:
-              name = a.get("name", "")
-              m = split_re.match(name)
-              if m:
-                  base = m.group(1)
-                  entry = sets.setdefault(base, {"parts": {}, "single": None, "unknown": not recognized_re.match(base)})
-                  entry["parts"][m.group(2)] = a
-              elif name.endswith(".tar.gz"):
-                  sets.setdefault(name, {"parts": {}, "single": None, "unknown": not recognized_re.match(name)})["single"] = a
-              else:
-                  sets.setdefault(name, {"parts": {}, "single": a, "unknown": True})
-
-          def set_assets(s):
-              out = list(s["parts"].values())
-              if s.get("single") is not None:
-                  out.append(s["single"])
-              return out
-
-          def is_complete(s):
-              if s.get("unknown"):
-                  return True  # unrecognised naming: never delete in incomplete mode
-              if s.get("single") is not None:
-                  return True
-              parts = sorted(s["parts"])
-              return parts == [chr(97 + i // 26) + chr(97 + i % 26) for i in range(len(parts))]
-
-          def age_ok(s):
-              return all(parse_ts(a.get("created_at")) < cutoff for a in set_assets(s))
-
-          # incomplete mode: only broken split sets. all mode: every
-          # in-scope recognised toolchain set. Complete sets are only
-          # touched in all mode.
-          candidates = []
-          age_kept = []
-          in_scope_complete = in_scope_incomplete = 0
-          for base, s in sets.items():
-              if not in_scope(base, s):
-                  continue
-              comp = is_complete(s)
-              if comp:
-                  in_scope_complete += 1
-              else:
-                  in_scope_incomplete += 1
-              if mode == "incomplete" and comp:
-                  continue
-              if age_ok(s):
-                  reason = "incomplete split set" if not comp else f"all (filter={filt})"
-                  for a in set_assets(s):
-                      candidates.append((base, a, reason))
-              else:
-                  age_kept.append(base)
-
-          total_bytes = sum(int(a.get("size", 0) or 0) for _, a, _ in candidates)
-          print(f"Bucket: {len(assets)} assets, {len(sets)} sets")
-          print(f"Mode: {mode}, filter={filt}, {'DRY-RUN' if dry else 'APPLY'}, min_age_hours={min_age_h}")
-          print(f"In-scope: {in_scope_complete} complete sets, {in_scope_incomplete} incomplete sets")
-          print(f"Age-kept sets: {len(age_kept)}")
-          for base in age_kept:
-              print(f"  KEEP (too fresh): {base}")
-          for base, a, reason in sorted(candidates, key=lambda x: (x[0], x[1].get("name", ""))):
-              age_h = (now - parse_ts(a.get("created_at"))).total_seconds() / 3600
-              print(f"  {'WOULD DELETE' if dry else 'DELETE'}: {a.get('name')} [{reason}, age {age_h:.1f}h]")
-          print(f"Candidates: {len(candidates)} assets, {total_bytes / 1e9:.2f} GB")
-
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-          if summary_path:
-              with open(summary_path, "a") as f:
-                  f.write(f"\n### toolchain-cache prune ({mode}, filter={filt}, {'dry-run' if dry else 'applied'})\n\n")
-                  f.write(f"- Assets scanned: {len(assets)} ({len(sets)} sets)\n")
-                  f.write(f"- In-scope complete/incomplete sets: {in_scope_complete}/{in_scope_incomplete}\n")
-                  f.write(f"- Deletion candidates: {len(candidates)} assets ({total_bytes / 1e9:.2f} GB)\n")
-                  f.write(f"- Age-kept sets: {len(age_kept)}\n")
-
-          if dry:
-              print("Dry-run: nothing deleted. Re-dispatch with dry_run=false to apply.")
-              sys.exit(0)
-
-          failures = 0
-          for _, a, _ in candidates:
-              name = a.get("name", "")
-              # Use the inspected asset ID so a newer replacement cannot be removed.
-              r = subprocess.run(["gh", "api", "--method", "DELETE", f"repos/{repo}/releases/assets/{a['id']}"],
-                                 capture_output=True, text=True)
-              if r.returncode != 0:
-                  failures += 1
-                  print(f"::warning::Failed to delete {name}: {r.stderr.strip()[:200]}")
-          print(f"Deleted {len(candidates) - failures}/{len(candidates)} candidate assets, failures={failures}")
-          PYEOF
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$BUCKET" --jq '.id')
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release/assets?per_page=100" --paginate --slurp > pages.json
+          jq 'add // []' pages.json | python3 scripts/prune_cache.py

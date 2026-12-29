@@ -19,55 +19,14 @@ import json
 import sys
 from pathlib import Path
 
+from device_schema import BOOL_FIELDS, CONFIG_ORDER, CONFIGURED_FIELDS, IDENTITY_FIELDS, SCHEMA
+
 try:
     import yaml
 except ImportError:
     sys.exit("PyYAML is required: pip install pyyaml")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-
-# Field schema: ONE entry per config JSON key, in emission order.
-# To add a new feature flag: add ONE line here (position = JSON key order,
-# type "bool" for boolean flags) + its default value in devices.yml. Done.
-#   identity=True  -> per-device field, not layered from defaults
-#   type="bool"    -> coerced to a real boolean in generated JSON
-#   type="blacklist" -> special: resolved from blacklist_profiles (see render_config)
-SCHEMA = {
-    "model": {"identity": True},
-    "soc": {"identity": True},
-    "branch": {"identity": True},
-    "manifest": {"identity": True},
-    "android_version": {"identity": True},
-    "kernel_version": {"identity": True},
-    "os_version": {"identity": True},
-    "lto": {},
-    "zyc_compiler": {},
-    "c_compiler": {},
-    "rust_compiler": {},
-    "bindgen": {},
-    "rust_build": {"type": "bool"},
-    "disk_cleanup": {"type": "bool"},
-    "hmbird": {"type": "bool"},
-    "susfs": {"type": "bool"},
-    "opt": {"type": "bool"},
-    "ds": {"type": "bool"},
-    "bbg": {"type": "bool"},
-    "bbr": {"type": "bool"},
-    "bbr3": {"type": "bool"},
-    "ttl": {"type": "bool"},
-    "ip_set": {"type": "bool"},
-    "unicode": {"type": "bool"},
-    "ntsync": {"type": "bool"},
-    "sdp900ma": {"type": "bool"},
-    "usbadb_gate": {"type": "bool"},
-    "adios": {"type": "bool"},
-    "blacklist_modules": {"type": "blacklist"},
-}
-CONFIG_ORDER = list(SCHEMA)
-IDENTITY_FIELDS = [n for n, sp in SCHEMA.items() if sp.get("identity")]
-CONFIGURED_FIELDS = [n for n, sp in SCHEMA.items()
-                     if not sp.get("identity") and sp.get("type") != "blacklist"]
-BOOL_FIELDS = {n for n, sp in SCHEMA.items() if sp.get("type") == "bool"}
 
 HEADER = """\
 # devices.yml - SINGLE SOURCE OF TRUTH for device configs (configs/*/*.json).
@@ -137,7 +96,7 @@ def build_devices_data(root):
         extra, missing = set(cfg) - set(CONFIG_ORDER), set(CONFIG_ORDER) - set(cfg)
         if extra or missing:
             sys.exit(f"{path}: fields do not match SCHEMA (extra={sorted(extra)}, missing={sorted(missing)}); "
-                     "add/remove the field in SCHEMA in this script first")
+                     "add/remove the field in scripts/device_schema.py first")
 
     # Blacklist module lists shared by many devices become named profiles.
     bl_counts = collections.Counter(c["blacklist_modules"] for _, c in configs)
@@ -319,7 +278,7 @@ def main():
         unknown |= set(layer) - set(CONFIG_ORDER) - {"blacklist_profile"}
     if unknown:
         sys.exit(f"devices.yml uses field(s) not in SCHEMA: {sorted(unknown)}; "
-                 "add them to SCHEMA in this script first")
+                 "add them to SCHEMA in scripts/device_schema.py first")
     for entry in data.get("devices", []):
         available = set(data.get("defaults") or {})
         available |= set((data.get("kmi_defaults") or {}).get(

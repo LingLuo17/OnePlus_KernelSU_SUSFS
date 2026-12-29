@@ -111,7 +111,11 @@ case "$KSU_VARIANT" in
       for reject in "${rejects[@]}"; do
         fix="$fixes/fix_$(basename "$reject" .rej).patch"
         [[ -s "$fix" ]] || { echo "::error::Missing Next patch for $reject ($sus_version)"; exit 1; }
-        apply_patch "$fix"
+        if [[ "$KSUVER" != 33355 && "$next_combined_fix" == true && "$reject" == kernel/selinux/rules.c.rej ]]; then
+          python3 "$GITHUB_WORKSPACE/scripts/susfs_compat/apply_next_fix.py" "$driver_patch" "$fix"
+        else
+          apply_patch "$fix"
+        fi
         rm -f "$reject"
       done
     fi
@@ -138,7 +142,7 @@ fi
 python3 "$GITHUB_WORKSPACE/scripts/susfs_compat/preserve_seccomp.py" \
   "$KSU_VARIANT" kernel/hook/setuid_hook.c
 
-# setup-official-ksu.sh has already checked this version against the manager.
+# setup_kernelsu.sh has already checked this version against the manager.
 # Patch after SUSFS so older, pinned driver patches still match their Kbuild context.
 [[ "$KSUVER" =~ ^[0-9]+$ ]] || { echo "::error::Invalid manager version"; exit 1; }
 if grep -qE '^DKSU_VERSION=' kernel/Makefile; then

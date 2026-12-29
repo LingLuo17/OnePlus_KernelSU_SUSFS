@@ -44,7 +44,7 @@ jobs:
           files=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}")
           echo "Changed files:"
           echo "$files"
-          if echo "$files" | grep -Eq '^(devices\.yml|configs/|scripts/generate_devices\.py)'; then
+          if echo "$files" | grep -Eq '^(devices\.yml|configs/|scripts/(generate_devices|device_schema)\.py)'; then
             echo "devices=true" >> "$GITHUB_OUTPUT"
           else
             echo "devices=false" >> "$GITHUB_OUTPUT"
@@ -72,7 +72,7 @@ jobs:
         run: python3 scripts/generate_devices.py --check
 
   syntax-check:
-    name: Syntax checks (YAML + Python)
+    name: Workflow checks (C, YAML, Bash and Python)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -90,4 +90,27 @@ jobs:
               print(f'YAML OK: {f}')
           PYEOF
       - name: Compile all Python scripts
-        run: python3 -m compileall -q scripts
+        run: python3 -m compileall -q scripts tests
+      - name: Test kernel compatibility fragments
+        run: |
+          for mode in -UCONFIG_SLIM_SCHED -DCONFIG_SLIM_SCHED; do
+            cc -std=gnu11 -Wall -Wextra -Werror "$mode" tests/test_kernel_compat.c -o "$RUNNER_TEMP/test-kabi"
+            "$RUNNER_TEMP/test-kabi"
+          done
+      - name: Test Kbuild targets and compiler flags
+        run: bash tests/test_kbuild.sh
+      - name: Test final manager configurations
+        run: bash tests/test_manager_config.sh
+      - name: Check shell scripts
+        run: |
+          git ls-files -z -- '*.sh' | xargs -0 -n1 bash -n
+      - name: Test version selection and source archives
+        run: bash tests/test_source_versions.sh
+      - name: Test kernel source sync and mirror fallback
+        run: bash tests/test_kernel_sync.sh
+      - name: Test kernel image validation
+        run: bash tests/test_kernel_image.sh
+      - name: Test AnyKernel3 packaging
+        run: bash tests/test_anykernel3.sh
+      - name: Test device selection, manifests, cache and manager assets
+        run: python3 -m unittest discover -s tests -v

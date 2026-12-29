@@ -1,0 +1,23 @@
+name: Prepare kernel build runner
+description: Install build dependencies and configure the shared compiler cache
+inputs:
+  clean:
+    description: Skip ccache for clean builds
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install dependencies
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/install_dependencies.sh"
+    - name: Get prebuilt ccache
+      if: inputs.clean == 'false'
+      uses: actions/download-artifact@v8
+      with:
+        name: ccache-binary
+        path: ccache-dl
+      continue-on-error: true
+    - name: Configure ccache
+      if: inputs.clean == 'false'
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/configure_ccache.sh"

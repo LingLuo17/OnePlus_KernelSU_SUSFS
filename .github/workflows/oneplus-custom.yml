@@ -274,8 +274,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-      model: ${{ steps.set-matrix.outputs.model }}
+      device: ${{ steps.set-matrix.outputs.device }}
+      ksu_resolved_hash: ${{ steps.set-matrix.outputs.ksu_resolved_hash }}
+      kernel_patches_resolved_hash: ${{ steps.set-matrix.outputs.kernel_patches_resolved_hash }}
+      susfs_sha: ${{ steps.set-matrix.outputs.susfs_sha }}
       model_display: ${{ steps.set-matrix.outputs.model_display }}
     steps:
       - name: 📥 Checkout Code (to access configs/)
@@ -283,211 +285,23 @@ jobs:
         with:
           sparse-checkout: |
             configs/
-            scripts/ksu_variant.sh
+            scripts/
           sparse-checkout-cone-mode: false
 
-      - name: 🔍 Generate single-device matrix
+      - name: Select devices and resolve source revisions
         id: set-matrix
         shell: bash
+        env:
+          BUILD_INPUTS: ${{ toJSON(inputs) }}
+          KSU_VARIANT: ${{ inputs.ksu_variant }}
+          RELEASE_TYPE: Actions
         run: |
-          set -euo pipefail
-          echo "::group::Matrix generation"
-
-          # ColorOS is a display label. The selected input determines the config directory.
-          selected=""
-          for group in c15 c16 c17; do
-            case "$group" in
-              c15) choice='${{ inputs.op_model_c15 }}' ;;
-              c16) choice='${{ inputs.op_model_c16 }}' ;;
-              c17) choice='${{ inputs.op_model_c17 }}' ;;
-            esac
-            [[ -z "$choice" || "$choice" == 不构建* ]] && continue
-            if [ -n "$selected" ]; then
-              echo "::error::只能选择一个设备"
-              exit 1
-            fi
-            selected="$choice"
-            os_dir="$group"
-          done
-          if [ -z "$selected" ]; then
-            echo "::error::请在 ColorOS15、ColorOS16 或 ColorOS17 中选择一个要构建的设备"
-            exit 1
-          fi
-          model_display="${selected% *}"
-          echo "Selected: $selected"
-
-          flat_name() {
-            local stem="$1" dev="$1" ver="" flat
-            # Split the trailing kernel version (X.Y.Z) so its hyphen survives
-            if [[ "$stem" =~ ^(.+)-([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-              dev="${BASH_REMATCH[1]}"
-              ver="${BASH_REMATCH[2]}"
-            fi
-              case "$dev" in
-                OP-ACE) flat="OnePlus-Ace" ;;
-                OP-ACE-2) flat="OnePlus-Ace2" ;;
-                OP-ACE-2-PRO) flat="OnePlus-Ace2-Pro" ;;
-                OP-ACE-2V) flat="OnePlus-Ace2V" ;;
-                OP-ACE-3) flat="OnePlus-Ace3" ;;
-                OP-ACE-3-PRO) flat="OnePlus-Ace3-Pro" ;;
-                OP-ACE-3V) flat="OnePlus-Ace3V" ;;
-                OP-ACE-5) flat="OnePlus-Ace5" ;;
-                OP-ACE-5-PRO) flat="OnePlus-Ace5-Pro" ;;
-                OP-ACE-5-RACE) flat="OnePlus-Ace5-RACE" ;;
-                OP-ACE-5-ULTRA) flat="OnePlus-Ace5-Ultra" ;;
-                OP-ACE-6) flat="OnePlus-Ace6" ;;
-                OP-ACE-6-ULTRA) flat="OnePlus-Ace6-Ultra" ;;
-                OP-ACE-6T) flat="OnePlus-Ace6T" ;;
-                OP-ACE-RACE) flat="OnePlus-Ace-RACE" ;;
-                OP-ACE-PRO) flat="OnePlus-Ace-Pro" ;;
-                OP-N6) flat="OnePlus-N6" ;;
-                OP-N6X) flat="OnePlus-N6x" ;;
-                OP-NORD-3) flat="OnePlus-Nord3" ;;
-                OP-NORD-4) flat="OnePlus-Nord4" ;;
-                OP-NORD-4-CE) flat="OnePlus-Nord4-CE" ;;
-                OP-NORD-5) flat="OnePlus-Nord5" ;;
-                OP-NORD-6) flat="OnePlus-Nord6" ;;
-                OP-NORD-CE-5) flat="OnePlus-Nord-CE5" ;;
-                OP-NORD-CE4-LITE) flat="OnePlus-Nord-CE4Lite" ;;
-                OP-NORD-CE6) flat="OnePlus-Nord-CE6" ;;
-                OP-NORD-CE6-LITE) flat="OnePlus-Nord-CE6Lite" ;;
-                OP-NORD-N30-SE) flat="OnePlus-Nord-N30-SE" ;;
-                OP-OPEN) flat="OnePlus-Open" ;;
-                OP-PAD-2-MT6991) flat="OnePlus-Pad2-MT6991" ;;
-                OP-PAD-2-PRO) flat="OnePlus-Pad2-Pro" ;;
-                OP-PAD-2-SM8650) flat="OnePlus-Pad2-SM8650" ;;
-                OP-PAD-3-MT6897) flat="OnePlus-Pad3-MT6897" ;;
-                OP-PAD-3-PRO) flat="OnePlus-Pad3-Pro" ;;
-                OP-PAD-3-SM8750) flat="OnePlus-Pad3-SM8750" ;;
-                OP-PAD-4) flat="OnePlus-Pad4" ;;
-                OP-PAD-GO-2) flat="OnePlus-Pad-GO2" ;;
-                OP-PAD-LITE) flat="OnePlus-Pad-Lite" ;;
-                OP-PAD-MT6983) flat="OnePlus-Pad-MT6983" ;;
-                OP-PAD-PRO) flat="OnePlus-Pad-Pro" ;;
-                OP-TURBO-6) flat="OnePlus-Turbo6" ;;
-                OP-TURBO-6V) flat="OnePlus-Turbo6V" ;;
-                OP-TURBO-6X) flat="OnePlus-Turbo6X" ;;
-                OP10pro) flat="OnePlus-10Pro" ;;
-                OP10r) flat="OnePlus-10R" ;;
-                OP10t) flat="OnePlus-10T" ;;
-                OP11) flat="OnePlus-11" ;;
-                OP11r) flat="OnePlus-11R" ;;
-                OP12) flat="OnePlus-12" ;;
-                OP12r) flat="OnePlus-12R" ;;
-                OP13) flat="OnePlus-13" ;;
-                OP13-CPH) flat="OnePlus-13-CPH" ;;
-                OP13-PJZ) flat="OnePlus-13-PJZ" ;;
-                OP13S) flat="OnePlus-13S" ;;
-                OP13T) flat="OnePlus-13T" ;;
-                OP13r) flat="OnePlus-13R" ;;
-                OP15) flat="OnePlus-15" ;;
-                OP15T) flat="OnePlus-15T" ;;
-                OP15r) flat="OnePlus-15R" ;;
-                OP16) flat="OnePlus-16" ;;
-                *) flat="$dev" ;;
-              esac
-              echo "$flat${ver:+-$ver}"
-          }
-
-          config_file=""
-          for f in configs/${os_dir}/*.json; do
-            [ -e "$f" ] || continue
-            stem=$(basename "$f" .json)
-            if [ "$(flat_name "$stem")" = "$model_display" ]; then
-              config_file="$f"
-              model="$stem"
-              break
-            fi
-          done
-
-          if [ -z "$config_file" ]; then
-            echo "::error::No config matched display name: $model_display (os: $os_dir)"
-            exit 1
-          fi
-          echo "Matched config: $config_file"
-
-          device=$(jq -c '.' "$config_file")
-
-          # Droidspaces & NTSync 合并开关（复选框，默认不勾选）。
-          # 注意：这里覆写的是容器命名空间组（USER_NS/PID_NS/MACVLAN）与
-          # NTSYNC —— 开机必需的 DEVTMPFS / SYSVIPC / POSIX_MQUEUE / IPC_NS
-          # 在 action 里已改为无条件写入，不再受本开关影响。因此不勾选也能
-          # 正常开机，只是没有容器和 NTSync。
-          dn=false
-          [ "${{ inputs.enable_droidspaces_ntsync }}" = "true" ] && dn=true
-          bbg=false
-          [ "${{ inputs.enable_bbg }}" = "true" ] && bbg=true
-          net=false
-          [ "${{ inputs.enable_network_enhancement }}" = "true" ] && net=true
-          device=$(echo "$device" | jq -c \
-            --argjson dn "$dn" --argjson bbg "$bbg" --argjson net "$net" \
-            '.ds = $dn
-            | .ntsync = $dn
-            | .bbg = ($bbg and (.bbg // false))
-            | .bbr = ($net and (.bbr // false))
-            | .bbr3 = ($net and (.bbr3 // false))
-            | .ttl = ($net and (.ttl // false))
-            | .ip_set = ($net and (.ip_set // false))
-            | .network_enhancement = $net')
-          echo "Droidspaces/NTSync override: $dn"
-          echo "BBG override: $bbg"
-          echo "Network enhancement override: $net"
-
-          ksu_variant='${{ inputs.ksu_variant }}'
-          source scripts/ksu_variant.sh "$ksu_variant"
-          ksu_hash="$KSU_BRANCH"
-
-          # 校验 ref 存在（40 位 commit 直接放行）
-          if [[ ! "$ksu_hash" =~ ^[0-9a-f]{40}$ ]]; then
-            if ! git ls-remote "$KSU_REPO_URL" "refs/heads/$ksu_hash" "refs/tags/$ksu_hash" | grep -q .; then
-              echo "::error::Ref '$ksu_hash' does not exist in $KSU_REPO_URL"
-              exit 1
-            fi
-          fi
-          echo "KSU: $ksu_variant @ $ksu_hash ($KSU_REPO_URL)"
-
-          matrix=$(jq -nc --argjson dev "$device" --arg type "$ksu_variant" --arg hash "$ksu_hash" \
-            '[ $dev + {ksu_type: $type, ksu_hash: $hash, ksu_resolved_hash: $hash} ]')
-
-          echo "✅ Single device matrix ready"
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          echo "model=$model" >> "$GITHUB_OUTPUT"
-          echo "model_display=${model_display}-ColorOS${os_dir#c}" >> "$GITHUB_OUTPUT"
-          echo "::endgroup::"
+          python3 scripts/device_matrix.py
+          bash scripts/resolve_sources.sh single
 
   prepare_ccache:
-    name: Prepare ccache binary (download once)
     if: ${{ !inputs.clean_build }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Download custom ccache once
-        run: |
-          set -uo pipefail
-          echo "::group::Download ccache"
-          url="https://raw.githubusercontent.com/WildKernels/kernel_patches/refs/heads/main/ccache/ccache-x86-64"
-          ok=0
-          for attempt in 1 2 3 4 5 6; do
-            if curl -LfsS --connect-timeout 30 --max-time 120 -H "User-Agent: Mozilla/5.0" "$url" -o ccache && [ -s ccache ]; then
-              ok=1; break
-            fi
-            echo "attempt $attempt failed (GitHub raw 504/throttle); backing off..."
-            sleep $(( attempt * 5 + RANDOM % 6 ))
-          done
-          if [ "$ok" = 1 ]; then
-            echo "✅ downloaded ccache once for all matrix jobs"
-          else
-            echo "::warning::custom ccache download failed; matrix jobs will fall back to the apt ccache"
-            rm -f ccache
-          fi
-          echo "::endgroup::"
-      - name: Upload ccache artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: ccache-binary
-          path: ccache
-          retention-days: 1
-          if-no-files-found: warn
+    uses: ./.github/workflows/prepare-ccache.yml
 
   mirror_toolchain:
     needs: set-matrix
@@ -513,162 +327,25 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Install Minimal Dependencies
-        run: |
-          set -euo pipefail
-          echo "::group::Install dependencies"
-          sudo apt-get -o Acquire::Retries=3 update -qq || sudo apt-get -o Acquire::Retries=3 update
-
-          # ubuntu-latest 已切到 26.04：liblz4-tool 过渡包被移除，直接安装 lz4
-          PKGS="git curl ca-certificates build-essential clang lld flex bison
-                libelf-dev libssl-dev libncurses-dev zlib1g-dev lz4
-                libxml2 libxml2-utils rsync unzip dwarves file python3 ccache jq bc dos2unix kmod libdw-dev elfutils pigz"
-
-          if ! sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $PKGS; then
-            echo "::warning::bulk install failed, retrying one package at a time"
-            MISSING=""
-            for p in $PKGS; do
-              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$p" \
-                || { echo "::warning::unavailable in this image: $p"; MISSING="$MISSING $p"; }
-            done
-            if [ -n "$MISSING" ]; then
-              echo "::warning::skipped packages:$MISSING"
-            fi
-          fi
-
-          # 旧镜像（<=24.04）里 lz4 CLI 由 liblz4-tool 提供，兜底补装
-          if ! command -v lz4 >/dev/null 2>&1; then
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends liblz4-tool || true
-          fi
-          command -v lz4 >/dev/null 2>&1 || { echo "::error::lz4 is required but unavailable in this image"; exit 1; }
-
-          # ZyC 等预编译 ld.lld 动态链接旧 SONAME libxml2.so.2；26.04 的 libxml2 2.15
-          # 只提供 libxml2.so.16，缺 .so.2 会在 kconfig 阶段直接崩：
-          #   ld.lld: error while loading shared libraries: libxml2.so.2
-          # 先试发行版包名，再按需从旧版发行版取该库放到 /usr/local/lib（不替换系统包）。
-          if ! ldconfig -p 2>/dev/null | grep -q 'libxml2\.so\.2'; then
-            for p in libxml2 libxml2-16 libxml2t64; do
-              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 || true
-              if ldconfig -p 2>/dev/null | grep -q 'libxml2\.so\.2'; then
-                echo "✅ libxml2.so.2 provided by $p"
-                break
-              fi
-            done
-          fi
-          if ! ldconfig -p 2>/dev/null | grep -q 'libxml2\.so\.2'; then
-            echo "::group::Fetch legacy libxml2.so.2"
-            POOL="https://archive.ubuntu.com/ubuntu/pool/main/libx/libxml2"
-            TMPD=$(mktemp -d)
-            GOT=0
-            LIST=$(curl -fsSL --connect-timeout 10 --max-time 40 "$POOL/" 2>/dev/null \
-                   | grep -oE 'libxml2_[0-9][^"]*_amd64\.deb' | sort -u | head -n 8 || true)
-            for deb in $LIST; do
-              echo "trying $deb"
-              if curl -fsSL --connect-timeout 10 --max-time 60 -o "$TMPD/l.deb" "$POOL/$deb" 2>/dev/null \
-                 && dpkg-deb -x "$TMPD/l.deb" "$TMPD/root" 2>/dev/null; then
-                if compgen -G "$TMPD/root/usr/lib/x86_64-linux-gnu/libxml2.so.2*" >/dev/null; then
-                  sudo cp -a "$TMPD/root/usr/lib/x86_64-linux-gnu/"libxml2.so.2* /usr/local/lib/
-                  sudo ldconfig
-                  echo "✅ legacy libxml2.so.2 installed from $deb"
-                  GOT=1
-                  break
-                fi
-              fi
-            done
-            rm -rf "$TMPD"
-            [ "$GOT" = "1" ] || echo "::warning::legacy libxml2.so.2 unavailable; prebuilt ld.lld may fail"
-            echo "::endgroup::"
-          fi
-
-          sudo apt-get clean
-          echo "✅ Dependencies installed"
-          echo "::endgroup::"
-
-      - name: Get prebuilt ccache (downloaded once by prepare_ccache)
-        if: ${{ !inputs.clean_build }}
-        uses: actions/download-artifact@v8
+      - name: Prepare build tools
+        uses: ./.github/actions/prepare-runner
         with:
-          name: ccache-binary
-          path: ccache-dl
-        continue-on-error: true
-
-      - name: Install ccache (ECS by cctv18, shared via artifact)
-        if: ${{ !inputs.clean_build }}
-        run: |
-          set -uo pipefail
-          echo "::group::Install ccache"
-          if [ -s ccache-dl/ccache ]; then
-            sudo cp -f ccache-dl/ccache /usr/bin/ccache
-            sudo chmod +x /usr/bin/ccache
-            echo "✅ installed custom ccache from shared artifact"
-          else
-            echo "::warning::shared ccache artifact unavailable; using apt ccache"
-          fi
-          rm -rf ccache-dl
-          echo "[DEBUG] Ccache version : $(ccache --version | head -1)"
-          echo "::endgroup::"
-
-      - name: ♻️ Configure ccache (bounded)
-        if: ${{ !inputs.clean_build }}
-        run: |
-          echo "::group::Configure ccache environment"
-          set -euo pipefail
-          if command -v ccache >/dev/null 2>&1; then
-            CACHE_DIR="${{ github.workspace }}/.ccache"
-            CCACHE_LOG="${{ github.workspace }}/ccache.log"
-            mkdir -p "$CACHE_DIR"
-
-            SETTINGS=(
-              "CCACHE_DIR=$CACHE_DIR"
-              "CCACHE_MAXSIZE=12G"
-              "CCACHE_COMPILERCHECK=content"
-              "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
-              "CCACHE_NOHASHDIR=true"
-              "CCACHE_IGNOREOPTIONS=--sysroot*"
-              "CCACHE_COMPRESS=true"
-              "CCACHE_COMPRESSLEVEL=3"
-              "CCACHE_DIRECT=true"
-              "CCACHE_FILECLONE=true"
-              "CCACHE_INODECACHE=true"
-              "CCACHE_IS_KERNEL_COMPILING=true"
-              "CCACHE_UMASK=002"
-              "CCACHE_LOGFILE=${CCACHE_LOG}"
-              "CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime,pch_defines,system_headers,locale"
-            )
-
-            for setting in "${SETTINGS[@]}"; do
-              export "$setting"
-              echo "$setting" >> "$GITHUB_ENV"
-            done
-
-            if ccache -p 2>/dev/null | grep 'depend_mode' >/dev/null; then
-              export CCACHE_DEPEND=true
-              echo "CCACHE_DEPEND=true" >> "$GITHUB_ENV"
-            fi
-
-            echo "✅ ccache configured successfully"
-          else
-            echo "ccache not found, skipping configuration."
-          fi
-          echo "::endgroup::"
-
-      - name: 🧹 Prepare op_config_json (without KSU fields)
-        id: prepare_config
-        shell: bash
-        run: |
-          echo "config_json=$(jq -nc --argjson m '${{ toJSON(fromJSON(needs.set-matrix.outputs.matrix)[0]) }}' '$m | del(.ksu_type, .ksu_hash, .ksu_resolved_hash)')" >> "$GITHUB_OUTPUT"
+          clean: ${{ inputs.clean_build }}
 
       - name: 🔨 Build Kernel
         id: build
         uses: ./.github/actions/build-kernel
         with:
-          op_config_json: ${{ steps.prepare_config.outputs.config_json }}
-          ksu_type: ${{ fromJSON(needs.set-matrix.outputs.matrix)[0].ksu_type }}
-          ksu_branch_or_hash: ${{ fromJSON(needs.set-matrix.outputs.matrix)[0].ksu_resolved_hash }}
+          op_config_json: ${{ needs.set-matrix.outputs.device }}
+          ksu_type: ${{ inputs.ksu_variant }}
+          ksu_branch_or_hash: ${{ needs.set-matrix.outputs.ksu_resolved_hash }}
+          kernel_patches_sha: ${{ needs.set-matrix.outputs.kernel_patches_resolved_hash }}
+          susfs_commit_hash_or_branch: ${{ needs.set-matrix.outputs.susfs_sha }}
           use_rekernel: ${{ inputs.use_rekernel }}
           use_nomount: ${{ inputs.use_nomount || false }}
           ksu_commit: ${{ needs.get-manager.outputs.ksuCommit }}
           manager_version: ${{ needs.get-manager.outputs.managerVer }}
+          sukisu_version: ${{ needs.get-manager.outputs.sukisuVersion }}
           # FinaSU：管理器签名证书（内核第二信任槽对齐用，空=构建时回退 Release APK 提取）
           ksu_cert_size: ${{ needs.get-manager.outputs.managerCertSize }}
           ksu_cert_hash: ${{ needs.get-manager.outputs.managerCertHash }}
@@ -684,36 +361,22 @@ jobs:
       - name: 📊 Build statistics
         id: build-stat
         if: always()
-        run: |
-          echo "::group::Build Statistics"
-          echo "Device: ${{ needs.set-matrix.outputs.model_display }}"
-          echo "KernelSU: ${{ inputs.ksu_variant }}"
-          echo "Re-Kernel: ${{ inputs.use_rekernel }}"
-          if [ "${{ steps.build.outcome }}" = "success" ]; then
-            echo "✅ Build completed successfully"
-            echo "  - Kernel: ${{ steps.build.outputs.kernel_version }}"
-            echo "  - Kernel release: ${{ steps.build.outputs.kernel_release }}"
-            echo "  - KSU: v${{ steps.build.outputs.ksu_version }}"
-            echo "  - Build time: ${{ steps.build.outputs.build_time }}s"
-            echo "  - Image SHA256: ${{ steps.build.outputs.image_sha256 }}"
-            echo "  - AnyKernel3 ZIP: ${{ steps.build.outputs.zip_name }}"
-          else
-            echo "❌ Build failed"
-          fi
-          echo "::endgroup::"
+        env:
+          DEVICE: ${{ needs.set-matrix.outputs.model_display }}
+          KSU_VARIANT: ${{ inputs.ksu_variant }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          USE_REKERNEL: ${{ inputs.use_rekernel }}
+          RESULT_KERNEL_VERSION: ${{ steps.build.outputs.kernel_version }}
+          RESULT_KERNEL_RELEASE: ${{ steps.build.outputs.kernel_release }}
+          RESULT_KSU_VERSION: ${{ steps.build.outputs.ksu_version }}
+          RESULT_BUILD_TIME: ${{ steps.build.outputs.build_time }}
+          RESULT_IMAGE_SHA256: ${{ steps.build.outputs.image_sha256 }}
+          RESULT_ZIP_NAME: ${{ steps.build.outputs.zip_name }}
+        run: bash scripts/build/build_statistics.sh custom
 
       - name: 🧹 Final cleanup and space report
         if: always()
-        run: |
-          echo "::group::Cleanup"
-          sudo rm -rf "$GITHUB_WORKSPACE/out" || true
-          sudo rm -rf "$GITHUB_WORKSPACE/build" || true
-          sudo rm -rf "$GITHUB_WORKSPACE/kernel/out" || true
-          sudo rm -rf "$GITHUB_WORKSPACE/.repo" || true
-          sudo rm -rf /tmp/* || true
-          echo "💽 Final disk usage:"
-          df -h /
-          echo "::endgroup::"
+        run: bash scripts/build/cleanup_workspace.sh
 
   get-manager:
     name: get-manager (${{ inputs.ksu_variant }})

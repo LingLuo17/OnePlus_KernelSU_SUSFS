@@ -4,11 +4,9 @@ inputs:
   cache_path:
     description: 'Path where cache is saved'
     required: true
-    type: string
   cache_key:
     description: 'Unique key for the cache'
     required: true
-    type: string
   cache_bucket:
     description: 'The tag name for the release (e.g., general-cache)'
     required: true
@@ -17,29 +15,24 @@ inputs:
     description: 'GitHub Token'
     required: true
   compression_level:
-    description: 'Compression level (0-9). 0 = No compression, 1 = Fast, 19 = Best.'
+    description: 'Compression level (0-19). 0 = No compression, 1 = Fast, 19 = Best.'
     required: false
-    type: number
-    default: 6
+    default: '6'
   working_dir:
     description: 'Path where .git folder exists (use only if you clone multiple repos)'
     required: false
-    type: string
   delete_after_upload:
     description: 'Delete Source files after uploading'
     required: false
-    type: boolean
-    default: false
+    default: 'false'
   debug:
     description: 'Enable Logs'
     required: false
-    type: boolean
-    default: false
+    default: 'false'
   stagger:
     description: 'Randomly delay upload start to avoid contention in large matrices'
     required: false
-    type: boolean
-    default: false
+    default: 'false'
 
 runs:
   using: 'composite'
@@ -49,197 +42,12 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.github_token }}
         TARGET_REPO: "${{ github.repository }}"
-      run: |
-        # Archive, Split, and Upload Cache
-        if [ "${{ inputs.debug }}" = "true" ]; then set -x; fi
-
-        # Spread concurrent uploads from large matrices
-        if [ "${{ inputs.stagger }}" = "true" ]; then
-          STAGGER_DELAY=$((RANDOM % 1200))
-          echo "Staggering cache upload by $((STAGGER_DELAY / 60))m $((STAGGER_DELAY % 60))s"
-          sleep "$STAGGER_DELAY"
-        fi
-        
-        if [ "${{ inputs.working_dir }}" != "" ]; then 
-          cd "${{ inputs.working_dir }}"
-        fi
-        git config user.name "github-actions[bot]"
-        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-        
-        TAG_NAME="${{ inputs.cache_bucket }}"
-        BASE_FILENAME="cache-${{ inputs.cache_key }}"
-        
-        if [ "${{ inputs.compression_level }}" -eq 0 ]; then
-          FILENAME="$BASE_FILENAME.tar"
-        else
-          FILENAME="$BASE_FILENAME.tzst"
-        fi
-        
-        echo "::group:: Checking Release State"
-        
-        git fetch --tags --force
-        
-        if ! git rev-parse "$TAG_NAME" >/dev/null 2>&1; then
-          echo "Tag '$TAG_NAME' not found. Creating backdated release..."
-          GIT_COMMITTER_DATE="2015-01-01T12:00:00" git tag -a "$TAG_NAME" -m "General Cache Storage"
-          if git push origin "$TAG_NAME" --force; then
-            gh release create "$TAG_NAME" --title "General Cache" --notes "Automated storage for build assets" --repo "$TARGET_REPO" || true
-          else
-            echo "Push failed, tag might have been created by a parallel job. Continuing..."
-          fi
-        else
-          echo "Release '$TAG_NAME' already exists. Ready for upload."
-        fi
-        echo "::endgroup::"
-        
-        if ! gh release view "$TAG_NAME" --repo "$TARGET_REPO" >/dev/null 2>&1; then
-          gh release create "$TAG_NAME" --title "General Cache" --notes "Automated storage for build assets" --repo "$TARGET_REPO" || gh release view "$TAG_NAME" --repo "$TARGET_REPO" >/dev/null
-        fi
-        
-        echo "::group:: Archiving Path"
-        echo "Target: ${{ inputs.cache_path }}"
-        
-        if [ ! -d "${{ inputs.cache_path }}" ] && [ ! -f "${{ inputs.cache_path }}" ]; then
-          echo "⚠️ Target path not found. Skipping cache save."
-          echo "::endgroup::"
-        else
-          DIR_NAME=$(dirname "${{ inputs.cache_path }}")
-          BASE_NAME=$(basename "${{ inputs.cache_path }}")
-          
-          if [ "${{ inputs.debug }}" = "true" ]; then
-            if [ "${{ inputs.compression_level }}" -eq 0 ]; then
-              tar --posix -h -cvf "$FILENAME" -C "$DIR_NAME" "$BASE_NAME"
-            else
-              tar --posix -h -I "zstd -T0 -${{ inputs.compression_level }}" -cvf "$FILENAME" -C "$DIR_NAME" "$BASE_NAME"
-            fi
-          else
-            if [ "${{ inputs.compression_level }}" -eq 0 ]; then
-              tar --posix -h -cvf "$FILENAME" -C "$DIR_NAME" "$BASE_NAME" > /dev/null 2>&1
-            else
-              tar --posix -h -I "zstd -T0 -${{ inputs.compression_level }}" -cvf "$FILENAME" -C "$DIR_NAME" "$BASE_NAME" > /dev/null 2>&1
-            fi
-          fi
-          
-          # Fail fast if tar/zstd above silently failed instead of retrying
-          # a nonexistent upload for minutes
-          if [ ! -s "$FILENAME" ]; then
-            echo "::error::Archive creation failed: $FILENAME is missing or empty"
-            exit 1
-          fi
-          FILE_SIZE=$(stat -c%s "$FILENAME")
-          echo "Archive created: $FILENAME ($FILE_SIZE bytes)"
-          echo "::endgroup::"
-          
-          ASSETS_URL="https://github.com/${TARGET_REPO}/releases/expanded_assets/$TAG_NAME"
-          echo "::group:: Fetching Asset List"
-          HTTP_RESPONSE=$(curl -sL -A "Mozilla/5.0" -w "%{http_code}" "$ASSETS_URL" -o assets.html || echo "404")
-          
-          if [ "$HTTP_RESPONSE" -eq 200 ]; then
-            ALL_ASSETS=$(grep -oP "download/$TAG_NAME/\K[^\"' ]+" assets.html | sort || echo "")
-            if [ "${{ inputs.debug }}" = "true" ]; then
-              echo "Assets Found: $ALL_ASSETS"
-            fi
-          else
-            echo "Status $HTTP_RESPONSE: Failed to fetch assets from scraper endpoint."
-            ALL_ASSETS=""
-          fi
-          rm -f assets.html
-          
-          echo "::endgroup::"
-          
-          echo "::group:: Uploading Assets"
-          MAX_SIZE=2000000000 # ~1.86GB
-          
-          upload_with_retry() {
-            local file=$1 i
-            local max_attempts=3
-            local delay=10
-            local jitter=$((RANDOM % 31))
-            if [ "$jitter" -gt 0 ]; then
-              echo "  Jitter sleep ${jitter}s before uploading $file (desync parallel legs)..."
-              sleep "$jitter"
-            fi
-            for ((i=1; i<=max_attempts; i++)); do
-              echo "  Attempt $i for $file..."
-              if timeout 30m gh release upload "$TAG_NAME" "$file" --clobber --repo "$TARGET_REPO" >upload.log 2>&1; then
-                echo "  Successfully uploaded $file"
-                rm -f upload.log
-                return 0
-              fi
-              if [ "${{ inputs.debug }}" = "true" ]; then
-                cat upload.log
-              fi
-              if [ "$i" -eq "$max_attempts" ]; then
-                echo "  Last upload error output:"
-                tail -n 5 upload.log
-              fi
-              if [ "$i" -lt "$max_attempts" ]; then
-                echo "  ⚠ Attempt $i failed or timed out. Retrying in ${delay}s..."
-                sleep "$delay"
-                delay=$((delay * 2))
-              fi
-            done
-            rm -f upload.log
-            return 1
-          }
-          
-          UPLOAD_OK=true
-          UPLOADED_ASSETS=()
-          cleanup_partial_upload() {
-            trap - EXIT INT TERM
-            for asset in "${UPLOADED_ASSETS[@]}"; do
-              echo "::warning::Removing partial upload $asset"
-              gh release delete-asset "$TAG_NAME" "$asset" --repo "$TARGET_REPO" -y || true
-            done
-          }
-
-          if [ "$FILE_SIZE" -gt "$MAX_SIZE" ]; then
-            split -b 1500M -a 2 "$FILENAME" "$FILENAME.part"
-            parts=("$FILENAME".part*)
-            # Restore treats .partaa as the ready marker. Invalidate an old
-            # marker before replacing any parts, then upload the new one last.
-            if grep -Fxq "$FILENAME.partaa" <<< "$ALL_ASSETS"; then
-              if ! gh release delete-asset "$TAG_NAME" "$FILENAME.partaa" --repo "$TARGET_REPO" -y; then
-                echo "::warning::Cannot replace the previous split cache. Skipping save."
-                rm -f -- "$FILENAME" "${parts[@]}"
-                exit 0
-              fi
-            fi
-            trap cleanup_partial_upload EXIT
-            trap 'exit 130' INT
-            trap 'exit 143' TERM
-            for ((i=${#parts[@]}-1; i>=0; i--)); do
-              part="${parts[i]}"
-              if ! upload_with_retry "$part"; then
-                UPLOAD_OK=false
-                break
-              fi
-              UPLOADED_ASSETS+=("$part")
-            done
-          else
-            upload_with_retry "$FILENAME" || UPLOAD_OK=false
-          fi
-
-          if [ "$UPLOAD_OK" = true ]; then
-            trap - EXIT INT TERM
-            # Remove old single or excess split assets only after success.
-            while read -r asset; do
-              if [[ "$asset" == "$FILENAME" || "$asset" == "$FILENAME.part"[a-z][a-z] ]]; then
-                if [[ "$FILE_SIZE" -gt "$MAX_SIZE" && "$asset" != "$FILENAME" && -f "$asset" ]] ||
-                   [[ "$FILE_SIZE" -le "$MAX_SIZE" && "$asset" == "$FILENAME" ]]; then
-                  continue
-                fi
-                gh release delete-asset "$TAG_NAME" "$asset" --repo "$TARGET_REPO" -y || true
-              fi
-            done <<< "$ALL_ASSETS"
-          else
-            echo "::warning::Cache upload failed after retries. Continuing without saving."
-          fi
-          rm -f -- "$FILENAME" "$FILENAME".part*
-
-          if [ "$UPLOAD_OK" = "true" ] && [ "${{ inputs.delete_after_upload }}" = "true" ]; then
-            rm -rf "${{ inputs.cache_path }}"
-          fi
-          
-          echo "::endgroup::"
-        fi
+        WORKING_DIR: ${{ inputs.working_dir }}
+        CACHE_PATH: ${{ inputs.cache_path }}
+        TAG_NAME: ${{ inputs.cache_bucket }}
+        CACHE_KEY: ${{ inputs.cache_key }}
+        LEVEL: ${{ inputs.compression_level }}
+        DEBUG: ${{ inputs.debug }}
+        STAGGER: ${{ inputs.stagger }}
+        DELETE_AFTER_UPLOAD: ${{ inputs.delete_after_upload }}
+      run: bash -eo pipefail "$GITHUB_ACTION_PATH/../../../../scripts/cache/save.sh"

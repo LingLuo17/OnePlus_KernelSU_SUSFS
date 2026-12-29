@@ -1,0 +1,27 @@
+name: Prepare ccache
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/cache/download_ccache.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Download custom ccache once
+        run: bash -eo pipefail scripts/cache/download_ccache.sh
+      - name: Upload ccache artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ccache-binary
+          path: ccache
+          retention-days: 1
+          if-no-files-found: warn

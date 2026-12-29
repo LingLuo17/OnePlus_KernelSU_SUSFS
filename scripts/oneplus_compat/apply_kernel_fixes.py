@@ -5,6 +5,9 @@ import re
 import sys
 from pathlib import Path
 
+# Insert the native fragments verbatim so later vendor patches see the same context.
+COMPAT = Path(__file__).resolve().parents[2] / "kernel" / "compat"
+
 
 def log(message):
     print(f"[kernel-compat] {message}", flush=True)
@@ -46,17 +49,7 @@ def fix_task_struct_kabi(root, version):
         "\tANDROID_KABI_RESERVE(4);\n"
         "#endif\n"
     )
-    new = (
-        "\tANDROID_KABI_USE(1, unsigned int saved_state);\n"
-        "\tANDROID_KABI_USE(2, struct task_dma_buf_info *dmabuf_info);\n"
-        "#ifdef CONFIG_SLIM_SCHED\n"
-        "\tANDROID_KABI_USE(3, unsigned long sched_prop);\n"
-        "\tANDROID_KABI_USE(4, struct sched_ext_entity *scx);\n"
-        "#else\n"
-        "\tANDROID_KABI_RESERVE(3);\n"
-        "\tANDROID_KABI_RESERVE(4);\n"
-        "#endif\n"
-    )
+    new = (COMPAT / "task_struct_kabi.h").read_text(encoding="utf-8")
 
     if new in text:
         log("task_struct KABI alignment already applied")
@@ -118,28 +111,7 @@ def fix_mtk_firmware_dotdot(root, version, soc):
         log("MTK firmware dotdot layout not matched; skip")
         return
 
-    helper = (
-        "static bool name_is_confined_vendor_firmware(const char *name)\n"
-        "{\n"
-        "\tstatic const char * const allowed_roots[] = {\n"
-        "\t\t\"../../odm/firmware/\",\n"
-        "\t\t\"../odm/firmware/\",\n"
-        "\t};\n"
-        "\tsize_t i;\n"
-        "\n"
-        "\tfor (i = 0; i < ARRAY_SIZE(allowed_roots); i++) {\n"
-        "\t\tsize_t len = strlen(allowed_roots[i]);\n"
-        "\n"
-        "\t\tif (strncmp(name, allowed_roots[i], len) != 0)\n"
-        "\t\t\tcontinue;\n"
-        "\t\tif (strstr(name + len, \"..\") != NULL)\n"
-        "\t\t\treturn false;\n"
-        "\t\treturn true;\n"
-        "\t}\n"
-        "\n"
-        "\treturn false;\n"
-        "}\n\n"
-    )
+    helper = (COMPAT / "mtk_firmware.h").read_text(encoding="utf-8") + "\n"
     replacement = (
         "\tif (name_contains_dotdot(name) &&\n"
         "\t    !name_is_confined_vendor_firmware(name)) {"

@@ -47,6 +47,8 @@ def main():
         sys.exit("error: --remote-devices points at this repo; nothing to sync")
 
     src = collect(src_dir)
+    if not src:
+        sys.exit("error: no source device configs found, leaving the remote clone unchanged")
     dst = collect(dst_dir)
     added = sorted(set(src) - set(dst))
     removed = sorted(set(dst) - set(src))

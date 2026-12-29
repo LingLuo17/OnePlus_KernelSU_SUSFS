@@ -66,7 +66,7 @@ on:
         description: "The calculated KSU version number"
         value: ${{ jobs.get_ksu_manager.outputs.ksuVer }}
       susVer:
-        description: "The fetched SUSFS version number"
+        description: "The downloaded SUSFS module release tag"
         value: ${{ jobs.get_ksu_manager.outputs.susVer }}
       managerVer:
         description: "官方 Manager 构建的实测版本号"
@@ -80,6 +80,9 @@ on:
       channelTag:
         description: "正式通道选用的 Release 标签（无正式版或最新通道时为空）"
         value: ${{ jobs.get_ksu_manager.outputs.channelTag }}
+      sukisuVersion:
+        description: "Verified SukiSU manager revision, commit count and release tag"
+        value: ${{ jobs.get_ksu_manager.outputs.sukisuVersion }}
       managerCertSize:
         description: "FinaSU 管理器签名证书 DER 尺寸（0x 十六进制，内核第二信任槽对齐用）"
         value: ${{ jobs.get_ksu_manager.outputs.managerCertSize }}
@@ -94,11 +97,12 @@ jobs:
       # 输出1: KSU版本号
       ksuVer: ${{ steps.add_KSU.outputs.managerVer || steps.get_version.outputs.kversion }}
       # 输出2: SUSFS版本号
-      susVer: ${{ steps.get_version.outputs.sversion }}
+      susVer: ${{ steps.add_SUSFS.outputs.version }}
       # 输出3: Manager 实测版本号
       managerVer: ${{ steps.add_KSU.outputs.managerVer }}
       # 输出4: 内核侧对齐用的提交 SHA
       ksuCommit: ${{ steps.add_KSU.outputs.ksuCommit }}
+      sukisuVersion: ${{ steps.add_KSU.outputs.sukisuVersion }}
       # 输出4b: 内核侧对齐提交所在分支/标签
       ksuBranch: ${{ steps.add_KSU.outputs.ksuBranch }}
       # 输出5: 正式通道选用的 Release 标签
@@ -113,264 +117,36 @@ jobs:
       - name: 检出脚本仓库
         uses: actions/checkout@v7
 
-      - name: 获取 KSU & SUSFS 版本
+      - name: 获取 KSU 版本
         id: get_version
+        if: inputs.ksu_variant != 'SukiSU-Nova'
         env:
           VARIANT: ${{ inputs.ksu_variant }}
         run: |
-          source scripts/ksu_variant.sh "$VARIANT"
-          if [ "$VARIANT" == "SukiSU-Nova" ]; then
-            echo "This is the SukiSU-Nova variant"
-            SUKISU_HDR=$(mktemp)
-            SUKISU_BODY=$(mktemp)
-            curl -fsSL --retry 3 --retry-delay 3 --max-time 30 \
-              -D "$SUKISU_HDR" -o "$SUKISU_BODY" \
-              "https://git.nya.shirkneko.top:20003/api/v1/repos/shirkneko/SukiSU/commits?sha=main&limit=1"
-            KSU_GIT_VERSION=$(tr -d '\r' < "$SUKISU_HDR" | sed -n 's/^[Xx]-[Tt]otal-[Cc]ount:[[:space:]]*\([0-9]*\).*/\1/p' | tail -n 1)
-            SUKISU_MAIN_HEAD_SHA=$(jq -r '.[0].sha // empty' "$SUKISU_BODY")
-            rm -f "$SUKISU_HDR" "$SUKISU_BODY"
-            if ! [[ "${KSU_GIT_VERSION:-}" =~ ^[0-9]+$ ]] || [ -z "${SUKISU_MAIN_HEAD_SHA:-}" ]; then
-              echo "::error::无法从 SukiSU 上游 API 获取 main 提交或版本计数"
-              exit 1
-            fi
-            KSU_VERSION=$((30000 + KSU_GIT_VERSION + 996))
-            echo "SUKISU_MAIN_HEAD_SHA=$SUKISU_MAIN_HEAD_SHA" >> "$GITHUB_ENV"
-            echo "SUKISU_MAIN_COMMIT_COUNT=$KSU_GIT_VERSION" >> "$GITHUB_ENV"
-          else
-            git clone --filter=blob:none --no-checkout --branch "$KSU_BRANCH" "$KSU_REPO_URL.git" KernelSU
-            KSU_GIT_VERSION=$(git -C KernelSU rev-list --count HEAD)
-            KSU_VERSION=$((30000 + KSU_GIT_VERSION))
-            if [ "$VARIANT" = BakaSU ]; then KSU_VERSION=$((KSU_VERSION + 700)); fi
-          fi
-          echo $KSU_VERSION
-          echo "KSU_VERSION=$KSU_VERSION" >> $GITHUB_ENV
+          source scripts/managers/ksu_variant.sh "$VARIANT"
+          git clone --filter=blob:none --no-checkout --branch "$KSU_BRANCH" "$KSU_REPO_URL.git" KernelSU
+          KSU_GIT_VERSION=$(git -C KernelSU rev-list --count HEAD)
+          KSU_VERSION=$(ksu_version "$KSU_GIT_VERSION")
+          echo "kversion=$KSU_VERSION" >> "$GITHUB_OUTPUT"
 
-          # 计算SUSFS版本号
-          INFO="https://gitlab.com/simonpunk/susfs4ksu/-/raw/gki-android14-6.1/ksu_module_susfs/module.prop"
-          SUS_VERSION=$(curl -s $INFO | awk -F '=' '$1 == "version" { print $2 }')
-          echo $SUS_VERSION
-
-          # 导出这两个值给release
-          echo "kversion=$KSU_VERSION" >> $GITHUB_OUTPUT
-          echo "sversion=$SUS_VERSION" >> $GITHUB_OUTPUT
-
-          echo "KSU_VERSION (for manager consistency check): $KSU_VERSION / SUSFS module: $SUS_VERSION"
-
-      # 正式通道取官方 Release。最新通道取 SukiSU 的 manager-ci 或 GitHub Actions 构建。
-      - name: 选择管理器来源（构建通道）
-        id: channel
-        env:
-          VARIANT: ${{ inputs.ksu_variant }}
-          CHANNEL_RAW: ${{ inputs.build_channel }}
-        run: |
-          case "$CHANNEL_RAW" in
-            最新*|测试*|latest*|HEAD*) CHANNEL_KIND="latest"; PIN_MODE="head" ;;
-            *)                        CHANNEL_KIND="release"; PIN_MODE="pin" ;;
-          esac
-          {
-            echo "CHANNEL_KIND=$CHANNEL_KIND"
-            echo "PIN_MODE=$PIN_MODE"
-            echo "MANAGER_SOURCE=ci"
-          } >> "$GITHUB_ENV"
-
-          source scripts/ksu_variant.sh "$VARIANT"
-          REPO="$KSU_REPO"
-          PREF="$MANAGER_ABI"
-          REPO_URL="$KSU_REPO_URL.git"
-
-          # Forgejo 与 GitHub 的 Release 资产字段相同，只有 GitHub 请求携带凭据。
-          HEADERS=()
-          if [ "$VARIANT" = "SukiSU-Nova" ]; then
-            API_BASE="https://git.nya.shirkneko.top:20003/api/v1/repos/$REPO"
-            LIST_QUERY="limit=40"
-          elif [ "$CHANNEL_KIND" = "latest" ]; then
-            echo "最新通道：从 $REPO 的 $MANAGER_WORKFLOW 获取管理器"
-            exit 0
-          else
-            API_BASE="https://api.github.com/repos/$REPO"
-            LIST_QUERY="per_page=40"
-            HEADERS=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
-          fi
-
-          fetch_release() {
-            curl -fsSL --retry 3 --retry-delay 3 --max-time 30 "${HEADERS[@]}" "$API_BASE/releases$1"
-          }
-
-          pick_manager() {
-            jq -r --arg channel "$CHANNEL_KIND" --arg pref "$PREF" --arg prefix "$MANAGER_PREFIX" '
-              [ (if type == "array" then .[] else . end)
-                | select(.draft == false)
-                | if $channel == "latest" then
-                    select(.tag_name == "manager-ci")
-                  else
-                    select(.prerelease == false)
-                    | select(.tag_name | test("^(manager-ci|manager_ci|nightly|latest|ci)$"; "i") | not)
-                  end
-                | . as $release
-                | [ .assets[]?
-                    | select(.browser_download_url and (.name | test("\\.apk$"; "i")))
-                    | select($prefix == "" or (.name | startswith($prefix) and endswith("-release.apk")))
-                    | select(.name | test("debug|spoofed|wear|armeabi|riscv|x86"; "i") | not) ]
-                  | sort_by(if (.name | contains($pref)) then 0
-                            elif (.name | contains("universal")) then 1 else 2 end)
-                  | .[0] | select(. != null)
-                  | {release: $release, apk: .} ]
-              | max_by(.release.published_at // .release.created_at)
-              | select(. != null)
-              | [.release.tag_name, .apk.name, .apk.browser_download_url,
-                 ((.release.body // "") | [capture("(?m)^- Commit: `(?<sha>[0-9a-f]{40})`").sha][0] // "")]
-              | @tsv'
-          }
-
-          if [ "$CHANNEL_KIND" = "latest" ]; then
-            PICK=$(fetch_release /tags/manager-ci | pick_manager)
-          else
-            # 有些正式标签没有发布管理器，继续查找最近附带 APK 的正式版。
-            PICK=$(fetch_release /latest | pick_manager) || PICK=""
-            if [ -z "$PICK" ]; then
-              PICK=$(fetch_release "?$LIST_QUERY" | pick_manager)
-            fi
-          fi
-
-          if [ -z "$PICK" ]; then
-            if [ "$VARIANT" = "FinaSU" ]; then
-              echo "::notice::FinaSU 没有可用的正式版，尝试备用来源"
-              exit 0
-            fi
-            echo "::error::$REPO 没有可用的管理器 Release（通道 $CHANNEL_KIND）"
-            exit 1
-          fi
-
-          IFS=$'\t' read -r REL_TAG REL_APK_NAME REL_APK_URL BUILD_SHA <<< "$PICK"
-          if [ "$CHANNEL_KIND" = "latest" ]; then
-            # manager-ci 标签可能停留在旧提交，优先使用发布说明标明的实际构建提交。
-            REL_COMMIT="${BUILD_SHA:-$SUKISU_MAIN_HEAD_SHA}"
-          else
-            REL_COMMIT=$(git -C KernelSU rev-parse --verify "refs/tags/$REL_TAG^{commit}" 2>/dev/null || true)
-            if [ -z "$REL_COMMIT" ]; then
-              # 同时支持轻量标签和带注释的标签，优先取解引用后的提交。
-              REL_COMMIT=$(git ls-remote "$REPO_URL" "refs/tags/$REL_TAG" "refs/tags/$REL_TAG^{}" \
-                | awk '/\^\{\}$/ { peeled=$1; next } { tag=$1 } END { print peeled ? peeled : tag }')
-            fi
-          fi
-          if ! [[ "$REL_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
-            if [ "$VARIANT" = "FinaSU" ]; then
-              echo "::warning::无法解析 FinaSU 标签 $REL_TAG，尝试备用来源"
-              exit 0
-            fi
-            echo "::error::无法解析 $REPO 的 $REL_TAG 构建提交"
-            exit 1
-          fi
-
-          {
-            echo "MANAGER_SOURCE=release"
-            echo "REL_TAG=$REL_TAG"
-            echo "REL_COMMIT=$REL_COMMIT"
-            echo "REL_APK_NAME=$REL_APK_NAME"
-            echo "REL_APK_URL=$REL_APK_URL"
-          } >> "$GITHUB_ENV"
-          echo "选择 $REPO Release $REL_TAG (${REL_COMMIT:0:8})，管理器 $REL_APK_NAME"
-
-      # Manager resolution lives in scripts/get-manager.sh so the reusable
-      # workflow stays below GitHub's per-step expression length limit.
       - name: 添加 KernelSU
         id: add_KSU
         continue-on-error: ${{ inputs.ksu_variant != 'KernelSU' && inputs.ksu_variant != 'KernelSU-Next' }}
         env:
           KSU_VARIANT: ${{ inputs.ksu_variant }}
           BUILD_CHANNEL: ${{ inputs.build_channel }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash "$GITHUB_WORKSPACE/scripts/get-manager.sh"
+        run: bash "$GITHUB_WORKSPACE/scripts/managers/download_manager.sh"
 
       - name: 添加 SUSFS 模块
         id: add_SUSFS
         continue-on-error: true
-        shell: bash
-        run: |
-          # 模块通过 sidex15/susfs4ksu-module 的 GitHub Releases 发布，拉取最新 Release 资产
-          RELEASE_API="https://api.github.com/repos/sidex15/susfs4ksu-module/releases/latest"
-          RELEASE_JSON=""
-          for ATTEMPT in 1 2 3; do
-            RELEASE_JSON=$(curl -s --fail --max-time 30 \
-              -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" "$RELEASE_API") \
-              && [ -n "$RELEASE_JSON" ] && break
-            echo "获取 Release 信息失败，重试 ($ATTEMPT/3)..."
-            sleep 5
-          done
-          if [ -z "$RELEASE_JSON" ]; then
-            echo "无法获取 susfs4ksu-module 最新 Release 信息"
-            exit 1
-          fi
-
-          TAG_NAME=$(jq -er '.tag_name' <<< "$RELEASE_JSON")
-          [[ "$TAG_NAME" =~ ^[A-Za-z0-9._+-]+$ ]] || { echo "::error::Invalid SUSFS release tag"; exit 1; }
-          ASSET_URL=$(jq -r 'first(.assets[] | select((.name | contains("ksu_module_susfs")) and (.name | endswith(".zip"))) | .browser_download_url) // empty' <<< "$RELEASE_JSON")
-
-          if [ -z "$ASSET_URL" ] || [ "$ASSET_URL" = "null" ]; then
-            echo "Release $TAG_NAME 中未找到 ksu_module_susfs 模块 zip"
-            exit 1
-          fi
-
-          NAME="susfs-$TAG_NAME.zip"
-          echo "下载 SUSFS 模块: $NAME (Release $TAG_NAME)"
-          if ! curl -sL --fail --retry 3 --max-time 120 -o "$NAME" "$ASSET_URL"; then
-            echo "下载 SUSFS 模块失败: $ASSET_URL"
-            exit 1
-          fi
-          # 原样上传模块 ZIP，拒绝外层压缩包和损坏的文件。
-          if ! unzip -tq "$NAME" || ! unzip -p "$NAME" module.prop | tr -d '\r' | grep -Fx 'id=susfs4ksu' >/dev/null; then
-            echo "::error::Invalid SUSFS ZIP or missing module.prop at the archive root"
-            exit 1
-          fi
-          echo "file=$NAME" >> "$GITHUB_OUTPUT"
+        run: bash scripts/download_module.sh susfs
 
       - name: 添加 NoMount 模块
         id: add_nomount
         if: inputs.use_nomount
         continue-on-error: true
-        run: |
-          # NoMount 元模块通过 maxsteeel/nomount 的 GitHub Releases 发布，拉取最新 Release 资产
-          RELEASE_API="https://api.github.com/repos/maxsteeel/nomount/releases/latest"
-          RELEASE_JSON=""
-          for ATTEMPT in 1 2 3; do
-            RELEASE_JSON=$(curl -s --fail --max-time 30 \
-              -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" "$RELEASE_API") \
-              && [ -n "$RELEASE_JSON" ] && break
-            echo "获取 NoMount Release 信息失败，重试 ($ATTEMPT/3)..."
-            sleep 5
-          done
-          if [ -z "$RELEASE_JSON" ]; then
-            echo "无法获取 nomount 最新 Release 信息"
-            exit 1
-          fi
-
-          TAG_NAME=$(printf '%s' "$RELEASE_JSON" | jq -r '.tag_name')
-          ASSET_URL=$(printf '%s' "$RELEASE_JSON" | jq -r '.assets[] | select(.name | endswith(".zip")) | .browser_download_url' | head -n 1)
-          ASSET_NAME=$(basename "$ASSET_URL")
-
-          if [ -z "$ASSET_URL" ] || [ "$ASSET_URL" = "null" ]; then
-            echo "Release $TAG_NAME 中未找到 NoMount 模块 zip"
-            exit 1
-          fi
-
-          echo "下载 NoMount 模块: $ASSET_NAME (Release $TAG_NAME)"
-          if ! curl -sL --fail --retry 3 --max-time 180 -o "$ASSET_NAME" "$ASSET_URL"; then
-            echo "下载 NoMount 模块失败: $ASSET_URL"
-            exit 1
-          fi
-          echo "NOMOUNT_NAME=$TAG_NAME" >> "$GITHUB_ENV"
-
-          # 校验完整性后解压为模块目录，发布时重新打包为可直接刷入的 zip
-          if ! unzip -t "$ASSET_NAME" >/dev/null 2>&1; then
-            echo "下载的 NoMount 模块 zip 损坏"
-            exit 1
-          fi
-          rm -rf nomount-module
-          mkdir -p nomount-module
-          unzip -oq "$ASSET_NAME" -d nomount-module
-          rm -f "$ASSET_NAME"
-          [ -f nomount-module/module.prop ] || { echo "NoMount 模块缺少 module.prop"; exit 1; }
-          ls -la nomount-module/
+        run: bash scripts/download_module.sh nomount
 
       - name: Notify on failure
         if: steps.add_KSU.outcome == 'failure'
@@ -378,61 +154,28 @@ jobs:
 
       - name: 构建总结
         if: always()
-        run: |
-          VARIANT="${{ inputs.ksu_variant }}"
-          MANAGER_VER="${{ steps.add_KSU.outputs.managerVer }}"
-          [ -n "$MANAGER_VER" ] || MANAGER_VER="未获取"
-
-          # 选择步骤提前失败时按输入显示通道
-          CHANNEL_KIND="${CHANNEL_KIND:-}"
-          if [ -z "$CHANNEL_KIND" ]; then
-            case "${{ inputs.build_channel }}" in
-              最新*|测试*|latest*|HEAD*) CHANNEL_KIND="latest" ;;
-              *)                   CHANNEL_KIND="release" ;;
-            esac
-          fi
-
-          case "$CHANNEL_KIND" in
-            latest) CH_LABEL="最新通道（HEAD）" ;;
-            *)      CH_LABEL="正式通道（Release）" ;;
-          esac
-
-          flag() { [ "$1" = "true" ] && echo "✅ 启用" || echo "➖ 关闭"; }
-
-          VER_ROW="${{ inputs.custom_version }}"
-          [ -n "$VER_ROW" ] || VER_ROW="默认"
-          TIME_ROW="${{ inputs.build_timestamp }}"
-          [ -n "$TIME_ROW" ] || TIME_ROW="自动（当前北京时间）"
-
-          {
-            echo "## 📊 构建总结"
-            echo ""
-            echo "**$VARIANT** · 管理器 \`$MANAGER_VER\` · $CH_LABEL"
-            echo ""
-            echo "### ⚙️ 构建选项"
-            echo ""
-            echo "| 功能 | 选择 |"
-            echo "|:---|:---|"
-            echo "| SUSFS | ✅ 启用 |"
-            echo "| Droidspaces 容器 & NTSync | $(flag "${{ inputs.enable_droidspaces_ntsync }}") |"
-            echo "| BBG 基带保护 | $(flag "${{ inputs.enable_bbg }}") |"
-            echo "| 网络增强 | $(flag "${{ inputs.enable_network_enhancement }}") |"
-            echo "| Re-Kernel 驱动 | $(flag "${{ inputs.use_rekernel }}") |"
-            echo "| NoMount 元模块 | $(flag "${{ inputs.use_nomount }}") |"
-            echo "| 优化级别 | \`${{ inputs.optimize_level }}\` |"
-            echo "| MLGO | $(flag "${{ inputs.mlgo }}") |"
-            echo "| 工具链同步 | $(flag "${{ inputs.mirror_toolchains }}") |"
-            echo "| 自定义内核版本名 | ${VER_ROW} |"
-            echo "| 自定义构建时间 | ${TIME_ROW} |"
-          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          VER_ROW: ${{ inputs.custom_version }}
+          TIME_ROW: ${{ inputs.build_timestamp }}
+          BUILD_INPUT_KSU_VARIANT: ${{ inputs.ksu_variant }}
+          MANAGER_VERSION: ${{ steps.add_KSU.outputs.managerVer }}
+          BUILD_INPUT_BUILD_CHANNEL: ${{ inputs.build_channel }}
+          BUILD_INPUT_ENABLE_DROIDSPACES_NTSYNC: ${{ inputs.enable_droidspaces_ntsync }}
+          BUILD_INPUT_ENABLE_BBG: ${{ inputs.enable_bbg }}
+          BUILD_INPUT_ENABLE_NETWORK_ENHANCEMENT: ${{ inputs.enable_network_enhancement }}
+          BUILD_INPUT_USE_REKERNEL: ${{ inputs.use_rekernel }}
+          BUILD_INPUT_USE_NOMOUNT: ${{ inputs.use_nomount }}
+          BUILD_INPUT_OPTIMIZE_LEVEL: ${{ inputs.optimize_level }}
+          BUILD_INPUT_MLGO: ${{ inputs.mlgo }}
+          BUILD_INPUT_MIRROR_TOOLCHAINS: ${{ inputs.mirror_toolchains }}
+        run: bash scripts/managers/summarize_manager.sh
 
       - name: 上传APK
-        if: env.MANAGER_FETCH_OK == 'true'
+        if: steps.add_KSU.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ inputs.ksu_variant }}-Manager(${{ env.MANAGER_VERSION }})
-          path: |
-            manager-artifacts/**/*.apk
+          name: ${{ inputs.ksu_variant }}-Manager(${{ steps.add_KSU.outputs.managerVer }})
+          path: ${{ steps.add_KSU.outputs.apk }}
           if-no-files-found: error
 
       - name: 上传SUSFS模块
@@ -448,5 +191,7 @@ jobs:
         if: inputs.use_nomount && steps.add_nomount.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: nomount-${{ env.NOMOUNT_NAME }}
-          path: ./nomount-module/*
+          name: ${{ steps.add_nomount.outputs.file }}
+          path: ${{ steps.add_nomount.outputs.file }}
+          archive: false
+          if-no-files-found: error
