@@ -174,7 +174,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/build/fetch_abi_baseline.sh
+        run: bash scripts/build/batch_sources.sh baseline
 
       - name: Download shared patch sources
         env:
@@ -182,7 +182,7 @@ jobs:
           SUSFS_REFS: ${{ needs.set-op-model.outputs.susfs_refs }}
           KSU_VARIANT: ${{ inputs.ksu_variant }}
           ENABLE_BBG: ${{ inputs.enable_bbg }}
-        run: bash scripts/prefetch_sources.sh
+        run: bash scripts/build/batch_sources.sh pack
 
       - name: Upload shared patch sources
         uses: actions/upload-artifact@v7
@@ -201,7 +201,8 @@ jobs:
       !cancelled() &&
       needs.set-op-model.result == 'success' &&
       needs.prepare_upstream_sources.result == 'success' &&
-      (needs.get-manager.result == 'success' || (inputs.ksu_variant != 'KernelSU' && inputs.ksu_variant != 'KernelSU-Next')) &&
+      (needs.get-manager.result == 'success' ||
+        (inputs.release_type == 'Actions' && inputs.ksu_variant != 'KernelSU' && inputs.ksu_variant != 'KernelSU-Next')) &&
       (needs.mirror_toolchain.result == 'success' || needs.mirror_toolchain.result == 'skipped')
     # 钉在 24.04：ZyC / Android 预编译工具链依赖旧 glibc 与 libxml2.so.2，
     # ubuntu-latest 滚到 26.04 后这些二进制在 kconfig 阶段即失败。
@@ -231,7 +232,7 @@ jobs:
           GKI_KEY: ${{ matrix.android_version }}-${{ matrix.kernel_version }}
           ABI_ENTRY: abi-${{ matrix.model }}_${{ matrix.os_version }}
           USE_SUSFS: ${{ matrix.susfs }}
-        run: bash scripts/build/unpack_sources.sh
+        run: bash scripts/build/batch_sources.sh unpack
 
       - name: Prepare build tools
         uses: ./.github/actions/prepare-runner
@@ -291,7 +292,7 @@ jobs:
         if: always()
         env:
           CLEAN_BUILD: ${{ inputs.clean_build }}
-        run: bash scripts/build/cleanup_workspace.sh
+        run: bash scripts/build/workspace.sh cleanup
 
   # ==================== 收集构建日志 ====================
   # 按构建名称汇总所有日志，方便统一下载和定位问题
@@ -336,6 +337,7 @@ jobs:
     with:
       ksu_variant: ${{ inputs.ksu_variant }}
       build_channel: ${{ inputs.build_channel }}
+      require_release_assets: ${{ inputs.release_type != 'Actions' }}
       use_nomount: ${{ inputs.use_nomount || false }}
       use_rekernel: ${{ inputs.use_rekernel || false }}
       enable_droidspaces_ntsync: ${{ inputs.enable_droidspaces_ntsync || false }}
@@ -355,10 +357,9 @@ jobs:
       inputs.release_type != 'Actions' &&
       inputs.op_model != 'CANARY' &&
       needs.build.result == 'success' &&
+      needs.get-manager.result == 'success' &&
       needs.set-op-model.result == 'success'
     env:
-      REPO_OWNER: ${{ github.repository_owner }}
-      REPO_NAME: ${{ github.event.repository.name }}
       GH_REPO: ${{ github.repository }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       SUSFS_REFS: ${{ needs.set-op-model.outputs.susfs_refs }}
@@ -369,9 +370,6 @@ jobs:
           sparse-checkout: scripts/release/
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: 🏷️ Resolve Release Tag and Target
-        run: bash -eo pipefail scripts/release/resolve_tag.sh
-
       - name: 📥 Download Artifacts
         uses: actions/download-artifact@v8
         with:
@@ -398,7 +396,7 @@ jobs:
           MLGO: ${{ inputs.mlgo }}
         run: bash -eo pipefail scripts/release/generate_notes.sh
 
-      - name: 🚀 Create GitHub Release
+      - name: 🚀 Tag the built commit and publish
         env:
           RELEASE_TYPE: ${{ inputs.release_type }}
         run: bash -eo pipefail scripts/release/publish.sh

@@ -141,15 +141,6 @@ runs:
         [[ "$MLGO" =~ ^(true|false)$ ]] || { echo "::error::Invalid MLGO option"; exit 1; }
         python3 "$GITHUB_ACTION_PATH/../../../scripts/device_matrix.py" export
 
-    - name: Setup Base Environment
-      shell: bash
-      run: |
-        set -euo pipefail
-        CONFIG="$OP_MODEL"
-        echo "Creating folder for configuration: $CONFIG"
-        mkdir -p "$CONFIG"
-        echo "CONFIG=$CONFIG" >> "$GITHUB_ENV"
-
     - name: Optimize Global Git Settings
       shell: bash
       run: |
@@ -158,16 +149,16 @@ runs:
         git config --global core.fsmonitor true
         git config --global pack.sparse true
 
+    - name: Set up build workspace
+      shell: bash
+      run: bash "$GITHUB_WORKSPACE/scripts/build/workspace.sh" setup
+
     - name: Sync Kernel Source
       id: sync-kernel-source
       uses: ./.github/actions/kernel-source-sync
       with:
         source_location: ${{ env.CONFIG }}
         debug: ${{ inputs.debug }}
-
-    - name: Set Dir Paths
-      shell: bash
-      run: bash -eo pipefail "$GITHUB_ACTION_PATH/../../../scripts/build/setup_paths.sh"
 
     - name: Set Kernel build-tools to Path
       shell: bash

@@ -6,6 +6,10 @@ on:
       ksu_variant:
         required: true
         type: string
+      require_release_assets:
+        description: "Require the manager APK and requested modules before building kernels"
+        type: boolean
+        default: false
       build_channel:
         description: "构建管理器通道：正式 (Release) 对齐官方发行版；最新 (HEAD) 获取官方测试构建"
         required: false
@@ -92,7 +96,7 @@ on:
 jobs:
   get_ksu_manager:
     runs-on: ubuntu-24.04
-    continue-on-error: ${{ inputs.ksu_variant != 'KernelSU' && inputs.ksu_variant != 'KernelSU-Next' }}
+    continue-on-error: ${{ !inputs.require_release_assets && inputs.ksu_variant != 'KernelSU' && inputs.ksu_variant != 'KernelSU-Next' }}
     outputs:
       # 输出1: KSU版本号
       ksuVer: ${{ steps.add_KSU.outputs.managerVer || steps.get_version.outputs.kversion }}
@@ -131,7 +135,7 @@ jobs:
 
       - name: 添加 KernelSU
         id: add_KSU
-        continue-on-error: ${{ inputs.ksu_variant != 'KernelSU' && inputs.ksu_variant != 'KernelSU-Next' }}
+        continue-on-error: ${{ !inputs.require_release_assets && inputs.ksu_variant != 'KernelSU' && inputs.ksu_variant != 'KernelSU-Next' }}
         env:
           KSU_VARIANT: ${{ inputs.ksu_variant }}
           BUILD_CHANNEL: ${{ inputs.build_channel }}
@@ -139,13 +143,13 @@ jobs:
 
       - name: 添加 SUSFS 模块
         id: add_SUSFS
-        continue-on-error: true
+        continue-on-error: ${{ !inputs.require_release_assets }}
         run: bash scripts/download_module.sh susfs
 
       - name: 添加 NoMount 模块
         id: add_nomount
         if: inputs.use_nomount
-        continue-on-error: true
+        continue-on-error: ${{ !inputs.require_release_assets }}
         run: bash scripts/download_module.sh nomount
 
       - name: Notify on failure

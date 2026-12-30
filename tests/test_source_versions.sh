@@ -19,6 +19,10 @@ for variant in KernelSU KernelSU-Next BakaSU FinaSU SukiSU-Nova; do
 done
 
 git init -q source
+git -C source config core.autocrlf false
+mkdir -p source/kernel_patches
+echo patch > source/kernel_patches/50_add_susfs_in_gki-android17-6.18.patch
+git -C source add kernel_patches
 for rev in cached current; do
   echo "$rev" > source/version
   git -C source add version
@@ -40,6 +44,36 @@ snapshot current.tar.gz "$sha" resolved cache-url
 if snapshot cached.tar.gz "$sha" rejected > failed.log; then exit 1; fi
 [[ ! -d rejected ]]
 grep -q 'Unexpected archive commit' failed.log
+
+# Round-trip the shared archive and optional ABI baseline from two separate jobs.
+(
+  export GITHUB_REPOSITORY=test/kernel KERNEL_PATCHES_SHA=$sha KSU_VARIANT=KernelSU ENABLE_BBG=false
+  export GKI_KEY=android17-6.18 USE_SUSFS=true ABI_ENTRY=abi-OP16-6.18.21_C17
+  export SUSFS_REFS="{\"$GKI_KEY\":\"$sha\"}"
+  bundle="$root/scripts/build/batch_sources.sh"
+  gh() { return 1; }
+  curl() { cp current.tar.gz source.tar.gz; }
+  export -f gh curl
+  bash "$bundle" baseline
+  mkdir -p "abi/$ABI_ENTRY" device/upstream-snapshots
+  echo symbols > "abi/$ABI_ENTRY/Module.symvers"
+  tar -czf upstream/abi-symvers.tar.gz -C abi .
+  bash "$bundle" pack
+  mv upstream-sources.tar.gz device/upstream-snapshots/
+  cd device
+  bash "$bundle" unpack
+  cmp ../source/version kernel_patches/version
+  cmp ../source/version susfs4ksu/version
+  cmp "../abi/$ABI_ENTRY/Module.symvers" "abi-prev/$ABI_ENTRY/Module.symvers"
+
+  export GITHUB_WORKSPACE=$PWD GITHUB_ENV=$PWD/paths
+  export OP_MODEL=OP16-6.18.21 OP_OS_VERSION=C17 OP_MODEL_DISPLAY=OnePlus-16-6.18.21
+  bash "$root/scripts/build/workspace.sh" setup
+  grep -Fxq "CONFIG=$OP_MODEL" paths
+  grep -Fxq "COMMON_KERNEL_FOLDER=$PWD/$OP_MODEL/kernel_platform/common" paths
+  grep -Fxq 'PATCH_OS_VERSION=A17' paths
+  [[ -d $OP_MODEL/artifacts && -d debug_artifacts ]]
+)
 
 # The SukiSU driver and manager come from different branches. An API response
 # for another manager commit must never be used to calculate this build's version.

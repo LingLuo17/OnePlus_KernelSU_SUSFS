@@ -112,5 +112,5 @@ jobs:
         run: bash tests/test_kernel_image.sh
       - name: Test AnyKernel3 packaging
         run: bash tests/test_anykernel3.sh
-      - name: Test device selection, manifests, cache and manager assets
+      - name: Test devices, manifests, cache, manager assets and releases
         run: python3 -m unittest discover -s tests -v

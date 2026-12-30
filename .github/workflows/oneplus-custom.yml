@@ -376,7 +376,7 @@ jobs:
 
       - name: 🧹 Final cleanup and space report
         if: always()
-        run: bash scripts/build/cleanup_workspace.sh
+        run: bash scripts/build/workspace.sh cleanup
 
   get-manager:
     name: get-manager (${{ inputs.ksu_variant }})
