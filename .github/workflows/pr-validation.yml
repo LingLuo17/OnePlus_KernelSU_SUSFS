@@ -108,6 +108,8 @@ jobs:
         run: bash tests/test_source_versions.sh
       - name: Test kernel source sync and mirror fallback
         run: bash tests/test_kernel_sync.sh
+      - name: Test ccache counters and debug logging
+        run: bash tests/test_ccache.sh
       - name: Test kernel image validation
         run: bash tests/test_kernel_image.sh
       - name: Test AnyKernel3 packaging

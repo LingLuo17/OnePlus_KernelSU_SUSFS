@@ -103,11 +103,16 @@ def build_devices_data(root):
     max_bl = max(bl_counts.values())
     bl_profiles = {}
     blacklist_profiles = {}
-    for string, count in bl_counts.most_common():
+    for string, count in sorted(bl_counts.items(), key=lambda item: (-item[1], item[0])):
         if count < 2:
             continue
         socs = {c["soc"] for _, c in configs if c["blacklist_modules"] == string}
-        name = blacklist_profile_name(count, max_bl, socs)
+        # Counts can tie, and distinct module lists can share a set of SoCs.
+        base = blacklist_profile_name(count, max_bl, socs)
+        name, suffix = base, 2
+        while name in blacklist_profiles:
+            name = f"{base}-{suffix}"
+            suffix += 1
         bl_profiles[string] = name
         blacklist_profiles[name] = string
 
@@ -166,7 +171,8 @@ def build_devices_data(root):
 
     # Device entries: identity fields + device-level blacklist profile + overrides.
     devices = []
-    for path, cfg in sorted(configs, key=lambda pc: (pc[1]["os_version"], pc[1]["model"])):
+    ordered = sorted(configs, key=lambda pc: (pc[1]["os_version"], pc[1]["model"]))
+    for path, cfg in ordered:
         entry = {"filename": path.stem, **{f: cfg[f] for f in IDENTITY_FIELDS}}
         layer = branch_defaults.get(cfg["branch"], {})
         bl_name = bl_profiles.get(cfg["blacklist_modules"])
@@ -183,13 +189,18 @@ def build_devices_data(root):
             entry["overrides"] = overrides
         devices.append(entry)
 
-    return {
+    data = {
         "defaults": defaults,
         "kmi_defaults": kmi_defaults,
         "branch_defaults": branch_defaults,
         "blacklist_profiles": blacklist_profiles,
         "devices": devices,
     }
+    # Refuse a lossy --import before it can replace devices.yml.
+    for entry, (path, cfg) in zip(devices, ordered):
+        if render_config(entry, data)["blacklist_modules"] != cfg["blacklist_modules"]:
+            sys.exit(f"{path}: --import would change blacklist_modules")
+    return data
 
 
 def dump_devices_yml(root, data):

@@ -14,7 +14,6 @@ echo "::endgroup::"
 echo "::group::Configure ccache environment"
 if command -v ccache >/dev/null 2>&1; then
   CACHE_DIR="$GITHUB_WORKSPACE/.ccache"
-  CCACHE_LOG="$GITHUB_WORKSPACE/ccache.log"
   mkdir -p "$CACHE_DIR"
 
   SETTINGS=(
@@ -31,9 +30,11 @@ if command -v ccache >/dev/null 2>&1; then
     "CCACHE_INODECACHE=true"
     "CCACHE_IS_KERNEL_COMPILING=true"
     "CCACHE_UMASK=002"
-    "CCACHE_LOGFILE=${CCACHE_LOG}"
     "CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime,pch_defines,system_headers,locale"
   )
+  if [[ ${BUILD_INPUT_DEBUG:-false} == true ]]; then
+    SETTINGS+=("CCACHE_LOGFILE=$GITHUB_WORKSPACE/ccache.log")
+  fi
 
   for setting in "${SETTINGS[@]}"; do
     export "$setting"

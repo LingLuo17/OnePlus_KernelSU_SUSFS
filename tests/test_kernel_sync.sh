@@ -66,4 +66,17 @@ source "$sync"
 printf '%s\0' linkfile '../source tree' common/kernel copyfile 'source tree/file' config > work/links
 install_links work/links
 cmp config common/kernel/file
+# Check the top-level planner and EXIT trap as well as individual workers.
+export RUNNER_TEMP="$tmp/runner temp"
+mkdir -p "$RUNNER_TEMP"
+python3() {
+  [[ $2 == --plan && $3 == "$RUNNER_TEMP"/kernel-sync.* ]] || return 1
+  echo "$3" > staging
+  printf '%s\0' kernel staged https://origin/staged '' strip > "$3/projects"
+  : > "$3/links"
+}
+export -f python3
+bash "$sync"
+cmp project/file staged/file
+[[ -s staging && ! -e $(cat staging) ]]
 echo 'Source sync tests passed'

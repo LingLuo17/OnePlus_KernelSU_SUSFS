@@ -18,6 +18,43 @@ class PatchTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.patch = self.root / "source.patch"
 
+    def test_zone_mark_tracepoint(self):
+        files = {
+            "include/trace/hooks/vmscan.h": "#endif /* _TRACE_HOOK_VMSCAN_H */\n",
+            "mm/vmscan.c": ("\t\tmark = high_wmark_pages(zone);\n"
+                            "\t\tif (zone_watermark_ok_safe(zone, order, mark, highest_zoneidx))\n"),
+            "drivers/android/vendor_hooks.c": "EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_mm_customize_file_is_tiny);\n",
+        }
+        for name, text in files.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True)
+            path.write_text(text, newline="\n")
+
+        def run(sublevel, android="android15"):
+            (self.root / "Makefile").write_text(f"VERSION = 6\nPATCHLEVEL = 6\nSUBLEVEL = {sublevel}\n")
+            return subprocess.run([sys.executable, SCRIPTS / "oneplus_compat/apply_kernel_fixes.py", self.root],
+                                  env=dict(os.environ, OP_ANDROID_VERSION=android), capture_output=True)
+
+        def snapshot():
+            return {f: (self.root / f).read_text() for f in files}
+
+        for level, system in [(117, "android15"), (118, "android16")]:
+            self.assertEqual(run(level, system).returncode, 0)
+            self.assertEqual(snapshot(), files)
+        vendor = self.root / "drivers/android/vendor_hooks.c"
+        vendor.write_text("/* no anchor */\n")
+        before = snapshot()
+        self.assertNotEqual(run(118).returncode, 0)
+        self.assertEqual(snapshot(), before)
+        # Complete an existing partial backport without duplicating its export.
+        vendor.write_text("EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_mm_get_zone_mark);\n")
+        self.assertEqual(run(118).returncode, 0)
+        result = snapshot()
+        self.assertTrue(all(s.count("android_vh_mm_get_zone_mark") == 1 for s in result.values()))
+        self.assertIn("trace_android_vh_mm_get_zone_mark(zone, &mark);\n\n\t\tif (", result["mm/vmscan.c"])
+        self.assertEqual(run(118).returncode, 0)
+        self.assertEqual(snapshot(), result)
+
     @unittest.skipUnless(shutil.which("bash") and shutil.which("patch"), "requires bash and patch")
     def test_next_unified_port(self):
         # A unified bundle has no per-file fixes and needs no generic driver patch.

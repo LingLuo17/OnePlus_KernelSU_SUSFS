@@ -2,19 +2,10 @@
 set -euo pipefail
 echo "::group::ccache final statistics"
 
-export CCACHE_DIR="${CCACHE_DIR-}"
-
-echo "Clear Temporary cache files..."
+# Restored entries start one day old. Let ccache evict unused entries
+# without deleting metadata or non-cache files from its directory.
 ccache -c
-
-echo "Perform ccache eviction!"
-# 0.5 days = 12 Hrs. Delete cache unused in 12 hrs. 12 hrs is considered for safety.
-# Yes. ccache uses mtime as a store of time due to cross compatibility with different OS.
-find "$CCACHE_DIR" -type f -mtime +0.5 -delete
-# Remove empty layout subdirectories
-find "$CCACHE_DIR" -type d -empty -delete
-
-cp "${CCACHE_LOGFILE-}" "$CCACHE_DIR"
+ccache --evict-older-than 43200s || echo "Skipping age-based eviction with this ccache version"
 
 if [ "${BUILD_INPUT_DEBUG}" == "true" ]; then
   if [ -f "${CCACHE_LOGFILE-}" ]; then
@@ -28,32 +19,18 @@ if [ "${BUILD_INPUT_DEBUG}" == "true" ]; then
   fi
 fi
 
-STATS="$(ccache -s)"
-
-CACHEABLE=$(echo "$STATS" | awk '/Cacheable calls:/ {
-  match($0, /[0-9]+/);
-  print substr($0, RSTART, RLENGTH)
-}' | head -n1)
-
-HITS=$(echo "$STATS" | awk '/^[[:space:]]*Hits:/ {
-  match($0, /[0-9]+/);
-  print substr($0, RSTART, RLENGTH)
-}' | head -n1)
-
-DIRECT=$(echo "$STATS" | awk '/Direct:/ {
-  match($0, /[0-9]+/);
-  print substr($0, RSTART, RLENGTH)
-}' | head -n1)
-
-if [ "${CACHEABLE:-0}" -gt 0 ]; then
-  HIT_RATE=$(awk -v h="${HITS:-0}" -v c="$CACHEABLE" 'BEGIN{printf "%.1f", (h/c)*100}')
-  DIRECT_RATE=$(awk -v d="${DIRECT:-0}" -v c="$CACHEABLE" 'BEGIN{printf "%.1f", (d/c)*100}')
-else
-  HIT_RATE="0.0"
-  DIRECT_RATE="0.0"
-fi
-
-echo "hit_rate=${HIT_RATE}%" >> "$GITHUB_OUTPUT"
-echo "direct_rate=${DIRECT_RATE}%" >> "$GITHUB_OUTPUT"
+# Read stable counter names instead of localized, version-dependent -s labels.
+stats=$(ccache --print-stats 2>/dev/null || true)
+awk '
+  $1 == "direct_cache_hit"       { direct = $2 }
+  $1 == "preprocessed_cache_hit" { preprocessed = $2 }
+  $1 == "cache_miss"             { misses = $2 }
+  END {
+    hits = direct + preprocessed
+    total = hits + misses
+    printf "hit_rate=%.1f%%\n", total ? 100 * hits / total : 0
+    printf "direct_rate=%.1f%%\n", total ? 100 * direct / total : 0
+  }
+' <<< "$stats" >> "$GITHUB_OUTPUT"
 
 echo "::endgroup::"

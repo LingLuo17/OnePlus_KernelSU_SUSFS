@@ -77,7 +77,7 @@ sync_project() {
   local -a urls=()
   mkdir -p -- "$dest"
   if [[ -n $cache ]]; then
-    # Keep a single large toolchain archive in shared memory at a time.
+    # Limit concurrent toolchain downloads and peak disk use.
     exec 9>"$work/toolchain.lock"
     flock 9
   fi
@@ -114,7 +114,8 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     shift
     sync_project "$@"
   else
-    work=$(mktemp -d /dev/shm/kernel-sync.XXXXXXXX)
+    # Runner tmpfs can be smaller than a single toolchain archive.
+    work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/kernel-sync.XXXXXXXX")
     trap 'rm -rf -- "$work"' EXIT
     python3 "$(dirname "$0")/../kernel_manifest.py" --plan "$work"
     xargs -0 -r -n 5 -P "$(( 4 * $(nproc) ))" bash "$0" project "$work" < "$work/projects"

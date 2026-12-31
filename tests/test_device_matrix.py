@@ -4,6 +4,7 @@ import io
 import itertools
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import yaml
@@ -11,6 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import device_matrix as matrix
+import generate_devices as generator
 
 
 def menu(workflow):
@@ -77,6 +79,19 @@ class DeviceTests(unittest.TestCase):
             with self.subTest(device=device["model"]):
                 blocked = set(device["blacklist_modules"].split(","))
                 self.assertFalse(blocked & {"msm_kgsl", "coresight", "coresight_qmi", "qmi_helpers"})
+
+    def test_import_preserves_colliding_profiles(self):
+        # Two equally common profiles plus two minority profiles for the same SoC.
+        rows = []
+        for i, name in enumerate(["a"] * 3 + ["b"] * 3 + ["c"] * 2 + ["d"] * 2):
+            config = {key: self.devices[0][key] for key in generator.CONFIG_ORDER}
+            config.update(model=f"OP{i}", blacklist_modules=name)
+            rows.append((Path(f"OnePlus-{i}.json"), config))
+        with patch.object(generator, "load_configs", return_value=rows):
+            data = generator.build_devices_data(ROOT)
+        self.assertEqual(len(data["blacklist_profiles"]), 4)
+        for device, (_, cfg) in zip(data["devices"], rows):
+            self.assertEqual(generator.render_config(device, data), cfg)
 
     def test_raw_config_export(self):
         device = dict(self.devices[0])

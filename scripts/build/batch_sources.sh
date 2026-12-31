@@ -4,14 +4,26 @@ set -euo pipefail
 
 case "${1:-}" in
   baseline)
-    tag=$(gh release list --limit 30 --exclude-drafts --json tagName \
-      --jq '[.[] | select(.tagName != "toolchain-cache" and .tagName != "ccache-cache")][0].tagName // empty' || true)
+    # A run without ABI artifacts must not mask an older usable baseline.
     mkdir -p upstream
-    if [[ -n "$tag" ]] && gh release download "$tag" --pattern abi-symvers.tar.gz --dir upstream; then
-      echo "Using ABI baseline from $tag"
-    else
-      echo "Previous ABI baseline unavailable"
-    fi
+    archive=upstream/abi-symvers.tar.gz
+    tags=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 30 --exclude-drafts --json tagName \
+      --jq '[.[] | select(.tagName != "toolchain-cache" and .tagName != "ccache-cache") | .tagName][:5][]' || true)
+    while IFS= read -r tag; do
+      [[ -n "$tag" ]] || continue
+      for attempt in 1 2; do
+        if gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern abi-symvers.tar.gz --output - > "$archive.tmp" &&
+           tar -tzf "$archive.tmp" 2>/dev/null | grep -E '^\./abi-[^/]+/Module\.symvers$' >/dev/null; then
+          mv "$archive.tmp" "$archive"
+          echo "Using ABI baseline from $tag"
+          exit 0
+        fi
+        echo "ABI baseline unavailable for $tag (attempt $attempt)"
+        rm -f "$archive.tmp"
+        if [[ $attempt == 1 ]]; then sleep 2; fi
+      done
+    done <<< "$tags"
+    echo "Previous ABI baseline unavailable"
     ;;
   pack)
     source "$(dirname "$0")/source_archives.sh"

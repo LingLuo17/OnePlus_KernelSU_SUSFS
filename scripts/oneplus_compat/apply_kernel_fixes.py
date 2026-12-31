@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Small idempotent kernel-source fixes synced from WildKernels upstream."""
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -25,6 +26,44 @@ def read_version(root):
             return None
         values[key] = int(match.group(1))
     return values["VERSION"], values["PATCHLEVEL"], values["SUBLEVEL"]
+
+
+def restore_zone_mark_hook(root, version):
+    """Restore the A15 6.6.118 tracepoint required by the stock zram module."""
+    if version != (6, 6, 118) or os.environ.get("OP_ANDROID_VERSION", "android15") != "android15":
+        return
+
+    # Validate the whole port before writing. Some vendor trees already contain
+    # one or more of the declaration, call and export.
+    name = "android_vh_mm_get_zone_mark"
+    edits = (
+        ("include/trace/hooks/vmscan.h", f"DECLARE_HOOK({name},",
+         "#endif /* _TRACE_HOOK_VMSCAN_H */",
+         f"DECLARE_HOOK({name},\n"
+         "\tTP_PROTO(struct zone *zone, unsigned long *mark),\n"
+         "\tTP_ARGS(zone, mark));\n"),
+        ("mm/vmscan.c", f"trace_{name}(",
+         "if (zone_watermark_ok_safe(zone, order, mark, highest_zoneidx))",
+         f"trace_{name}(zone, &mark);\n\n"),
+        ("drivers/android/vendor_hooks.c", f"EXPORT_TRACEPOINT_SYMBOL_GPL({name});",
+         "EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_mm_customize_file_is_tiny);",
+         f"EXPORT_TRACEPOINT_SYMBOL_GPL({name});\n"),
+    )
+    pending = {}
+    for rel, marker, anchor, insert in edits:
+        path = root / rel
+        text = path.read_text(encoding="utf-8", errors="surrogateescape")
+        if re.search(r"^[ \t]*" + re.escape(marker), text, re.M):
+            continue
+        matches = list(re.finditer(r"^([ \t]*)" + re.escape(anchor) + r"$", text, re.M))
+        if len(matches) != 1:
+            raise ValueError(f"{rel}: expected one insertion point for {name}")
+        match = matches[0]
+        pos = match.start()
+        pending[path] = text[:pos] + match[1] + insert + text[pos:]
+    for path, text in pending.items():
+        path.write_text(text, encoding="utf-8", errors="surrogateescape", newline="\n")
+        log(f"restored {name} in {path.name}")
 
 
 def fix_task_struct_kabi(root, version):
@@ -177,6 +216,7 @@ def main():
         return 0
 
     log(f"kernel version: {version[0]}.{version[1]}.{version[2]}, soc: {soc or 'unknown'}")
+    restore_zone_mark_hook(root, version)
     fix_task_struct_kabi(root, version)
     drop_test_task_ux_export(root, version)
     fix_mtk_firmware_dotdot(root, version, soc)

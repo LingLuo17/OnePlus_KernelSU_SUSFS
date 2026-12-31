@@ -4,6 +4,10 @@ inputs:
   clean:
     description: Skip ccache for clean builds
     required: true
+  debug:
+    description: Collect per-compiler invocation logs
+    default: 'false'
+    required: false
 runs:
   using: composite
   steps:
@@ -20,4 +24,6 @@ runs:
     - name: Configure ccache
       if: inputs.clean == 'false'
       shell: bash
+      env:
+        BUILD_INPUT_DEBUG: ${{ inputs.debug }}
       run: bash "$GITHUB_ACTION_PATH/configure_ccache.sh"

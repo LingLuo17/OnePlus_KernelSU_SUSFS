@@ -57,7 +57,21 @@ grep -q 'Unexpected archive commit' failed.log
   bash "$bundle" baseline
   mkdir -p "abi/$ABI_ENTRY" device/upstream-snapshots
   echo symbols > "abi/$ABI_ENTRY/Module.symvers"
-  tar -czf upstream/abi-symvers.tar.gz -C abi .
+  tar -czf baseline.tar.gz -C abi .
+  # The newest release has no archive, the next one has a corrupt archive.
+  gh() {
+    case "$1 $2 ${3:-}" in
+      "release list "*) printf '%s\n' recent broken older ;;
+      "release download recent") return 1 ;;
+      "release download broken") echo truncated ;;
+      "release download older") cat baseline.tar.gz ;;
+      *) return 1 ;;
+    esac
+  }
+  sleep() { :; }
+  export -f gh sleep
+  bash "$bundle" baseline
+  cmp baseline.tar.gz upstream/abi-symvers.tar.gz
   bash "$bundle" pack
   mv upstream-sources.tar.gz device/upstream-snapshots/
   cd device
