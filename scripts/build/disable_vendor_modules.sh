@@ -6,6 +6,11 @@ cd "$COMMON_KERNEL_FOLDER"
 # Define modules that MUST NEVER be blacklisted
 RISKY_MODULES=("coresight" "rust_binder" "msm_kgsl" "camera" "oplusboot" "rmnet_wlan" "rmnet_core" "msm_drm" "cnss2" "oplus_chg_v2" "reboot_mode" "rfkill" "bootloader_log")
 
+# Older or external SM8975 configs may still block the Adreno driver's dependencies.
+if [[ ${OP_BRANCH:-} == wild/sm8975 ]]; then
+  RISKY_MODULES+=(coresight_qmi qmi_helpers)
+fi
+
 declare -a modules=()
 IFS=',' read -ra ADDR <<< "$OP_BLACKLIST_MODULES"
 for mod in "${ADDR[@]}"; do

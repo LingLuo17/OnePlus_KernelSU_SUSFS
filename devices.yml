@@ -1417,3 +1417,5 @@ devices:
   kernel_version: '6.18'
   os_version: C17
   blacklist_profile: art-canoe
+  # SM8975 msm_kgsl imports coresight_qmi_trace_path_set from coresight_qmi.
+  keep_modules: [coresight_qmi]

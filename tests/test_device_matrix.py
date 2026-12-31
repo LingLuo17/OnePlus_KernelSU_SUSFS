@@ -70,6 +70,14 @@ class DeviceTests(unittest.TestCase):
             matrix.export_device(configured, out)
             self.assertIn("OP_MODEL_DISPLAY=" + device["model_display"] + "\n", out.getvalue())
 
+    def test_sm8975_gpu_dependencies(self):
+        devices = [d for d in self.devices if d["branch"] == "wild/sm8975"]
+        self.assertTrue(devices)
+        for device in devices:
+            with self.subTest(device=device["model"]):
+                blocked = set(device["blacklist_modules"].split(","))
+                self.assertFalse(blocked & {"msm_kgsl", "coresight", "coresight_qmi", "qmi_helpers"})
+
     def test_raw_config_export(self):
         device = dict(self.devices[0])
         display = device.pop("model_display")

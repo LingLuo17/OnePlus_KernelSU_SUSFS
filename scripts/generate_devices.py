@@ -213,7 +213,11 @@ def render_config(entry, data):
         if field in IDENTITY_FIELDS:
             cfg[field] = s(entry[field])
         elif field == "blacklist_modules":
-            cfg[field] = merged.get("blacklist_modules") or profiles[merged.get("blacklist_profile", "common")]
+            blocked = merged.get("blacklist_modules") or profiles[merged.get("blacklist_profile", "common")]
+            keep = entry.get("keep_modules", [])
+            if not isinstance(keep, list) or not all(isinstance(m, str) and m for m in keep):
+                sys.exit(f"{entry['model']}: keep_modules must be a list of module names")
+            cfg[field] = ",".join(m for m in blocked.split(",") if m not in keep)
         elif field in BOOL_FIELDS:
             cfg[field] = as_bool(merged[field])
         else:
