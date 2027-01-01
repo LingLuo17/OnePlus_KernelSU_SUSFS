@@ -5,6 +5,9 @@ OUT ?= out
 linker := $(CURDIR)/ld-wrapper
 kbuild_args := O="$(OUT)" LD="$(linker)" HOSTLD="$(linker)"
 
+# Match Kleaf's KABI handling even when the vendor tree omits _setup_env.sh.
+export KBUILD_GENDWARFKSYMS_STABLE := 1
+
 .PHONY: gki_defconfig olddefconfig headers warmup image modules_install
 
 gki_defconfig olddefconfig headers:

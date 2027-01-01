@@ -82,7 +82,8 @@ apply_optimization() {
   echo "::error::No $1 patch applies to $TKERNEL_VER ($OP_MODEL)"
   return 1
 }
-for feature in schedutil fair cpufreq_force_schedutil rcu_unbound kernfs_stackbuf; do
+# Keep schedutil optimizations, leaving governor selection to the device.
+for feature in schedutil fair rcu_unbound kernfs_stackbuf; do
   apply_optimization "$feature"
 done
 

@@ -179,15 +179,8 @@ def run_check(args):
                 report.append(f"GKI: skipped (reference unusable: {e})")
                 gki_note = "GKI comparison skipped (reference unusable)"
                 ref = {}
-            # Filter lists (base/generic + oplus) scope checks
-            # against the generic AOSP reference (gki/aarch64/abi.stg): those
-            # CRCs describe the AOSP GKI config build, so a vendor-config
-            # build legitimately differs on most symbols outside the lists
-            # (thousands of false "changed"). Against a vendor-generated
-            # reference (android/abi_gki_aarch64.*) the CRCs describe the
-            # vendor build itself, so CRC-changed is checked against the
-            # FULL reference there (issue #323: stock modules import those
-            # CRCs even for symbols missing from the vendor lists).
+            # Vendor modules can import symbols outside the lists. By default
+            # restrict only missing-symbol checks, not CRC comparisons.
             full_ref = ref
             filt_ref = ref
             if args.gki_filter_list:
@@ -304,7 +297,7 @@ def main():
     p_check.add_argument("--gki-filter-list", action="append", default=[],
                          help="symbol-list file(s); restrict GKI reference to listed symbols (repeatable)")
     p_check.add_argument("--gki-changed-scope", choices=["full", "filtered", "none"], default="full",
-                         help="full = CRC-changed vs full reference (vendor-generated android/abi_gki_aarch64.*); filtered = CRC-changed vs filter-list union only; none = skip CRC-changed (generic gki/aarch64/abi.stg on trees whose stock CRCs do not follow the generic ABI, e.g. MTK BSP)")
+                         help="Compare CRCs against the full reference (default), only listed symbols or none.")
     p_check.add_argument("--prev-symvers")
     p_check.add_argument("--save-candidate")
 

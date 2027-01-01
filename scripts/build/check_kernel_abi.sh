@@ -13,16 +13,17 @@ ENTRY="abi-${OP_MODEL}_${OP_OS_VERSION}"
 ABI_STAGE="$(mktemp -d)"
 ARGS=(--label "${OP_MODEL}_${OP_OS_VERSION}" --report "$ABI_STAGE/abi-check.txt" --save-candidate "$ABI_STAGE/Module.symvers")
 
-CANDIDATE_SCOPE="vmlinux"
-if [ "${BUILD_INPUT_DEBUG}" = "true" ]; then
-  CANDIDATE_SCOPE="full"
-fi
-if [ -s "$COMMON_KERNEL_FOLDER/out/Module.symvers" ]; then
-  ARGS+=(--candidate-symvers "$COMMON_KERNEL_FOLDER/out/Module.symvers")
-elif [ -s "$COMMON_KERNEL_FOLDER/out/vmlinux.symvers" ]; then
-  ARGS+=(--candidate-symvers "$COMMON_KERNEL_FOLDER/out/vmlinux.symvers")
-fi
-ARGS+=(--candidate-scope "$CANDIDATE_SCOPE")
+# Image-only builds do not export module symbols. Use the same file for
+# the fingerprint and the report, including when a debug build falls back.
+for name in Module.symvers vmlinux.symvers; do
+  symvers="$COMMON_KERNEL_FOLDER/out/$name"
+  [[ -s "$symvers" ]] || continue
+  scope=vmlinux
+  if [[ "$name" == Module.symvers && "$BUILD_INPUT_DEBUG" == true ]]; then scope=full; fi
+  ARGS+=(--candidate-symvers "$symvers" --candidate-scope "$scope")
+  echo "CRC fingerprint: $(sha256sum < "$symvers" | cut -c1-16) ($name)"
+  break
+done
 
 GKI_REF=""
 for rel in gki/aarch64/abi.stg android/abi_gki_aarch64.stg android/abi_gki_aarch64.xml; do
@@ -36,21 +37,8 @@ if [ -n "$GKI_REF" ]; then
   if [ -f "$GKI_REF.allowed_breaks" ]; then
     ARGS+=(--gki-allowed-breaks "$GKI_REF.allowed_breaks")
   fi
-  # Vendor-generated android/abi_gki_aarch64.* describes this exact
-  # vendor build -> CRC-changed vs full ref. Generic
-  # gki/aarch64/abi.stg is the AOSP GKI ABI: some QCOM common trees
-  # preserve those CRCs (full-ref check is clean there), but MTK
-  # BSP trees and the sm8975/android17 tree do not follow generic
-  # CRCs (OP-ACE-6-ULTRA/mt6993: 6316 changed vs full ref, 358
-  # within base+oplus incl. module_layout; OP16/sm8975: 5775 vs
-  # full ref, 306 within base+oplus incl. module_layout, 0 missing)
-  # -> skip GKI CRC-changed for those generic refs;
-  # previous-release comparison remains.
-  GKI_CHANGED_SCOPE="full"
-  if [[ "$GKI_REF" != */android/abi_gki_aarch64.* && ( "$OP_BRANCH" == wild/mt* || "$OP_BRANCH" == "wild/sm8975" ) ]]; then
-    GKI_CHANGED_SCOPE="none"
-  fi
-  ARGS+=(--gki-changed-scope "$GKI_CHANGED_SCOPE")
+  # Check CRCs across the full reference. Lists only scope missing symbols.
+  ARGS+=(--gki-changed-scope full)
   for rel in gki/aarch64/symbols/base gki/aarch64/symbols/oplus android/abi_gki_aarch64 android/abi_gki_aarch64_oplus; do
     if [ -f "$COMMON_KERNEL_FOLDER/$rel" ]; then
       ARGS+=(--gki-filter-list "$COMMON_KERNEL_FOLDER/$rel")

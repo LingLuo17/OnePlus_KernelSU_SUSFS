@@ -99,6 +99,8 @@ jobs:
           done
       - name: Test Kbuild targets and compiler flags
         run: bash tests/test_kbuild.sh
+      - name: Test ABI reports and Droidspaces patch selection
+        run: bash tests/test_kernel_abi.sh
       - name: Test final manager configurations
         run: bash tests/test_manager_config.sh
       - name: Check shell scripts

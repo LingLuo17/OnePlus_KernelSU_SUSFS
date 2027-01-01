@@ -12,6 +12,9 @@ endif
 ifneq ($(O),out)
 $(error wrong output path)
 endif
+ifneq ($(KBUILD_GENDWARFKSYMS_STABLE),1)
+$(error missing stable gendwarfksyms mode)
+endif
 $(file >goals,$(MAKECMDGOALS))
 $(file >flags,$(KCFLAGS)|$(KCPPFLAGS)|$(V)|$(CONFIG_FAKE_DISABLE))
 $(file >install,$(INSTALL_MOD_PATH))
@@ -19,7 +22,7 @@ gki_defconfig olddefconfig headers headers_install prepare Image modules modules
 EOF
 export OP_BRANCH=wild/sm8550 BUILD_INPUT_DEBUG=false BUILD_INPUT_OPTIMIZE_LEVEL=O2
 export KCFLAGS=-DEXISTING KCPPFLAGS=-DCPP OUT=out
-unset CONFIG_FAKE_DISABLE V INSTALL_MOD_PATH
+unset CONFIG_FAKE_DISABLE V INSTALL_MOD_PATH KBUILD_GENDWARFKSYMS_STABLE
 kbuild=(make -s -f "$root/kernel/Makefile")
 for goal in gki_defconfig olddefconfig headers; do
   "${kbuild[@]}" "$goal"

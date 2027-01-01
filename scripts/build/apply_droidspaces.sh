@@ -4,28 +4,31 @@ set -euo pipefail
 cd "$COMMON_KERNEL_FOLDER"
 
 echo "Applying patch to enable SYSVIPC without breaking ABI"
-case "$OP_BRANCH" in
-  wild/sm8850|wild/sm8845)
-    patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/droidspaces/fix_sysvipc_kabi_a16-6.12.patch"
+patch_dir="$KERNEL_PATCHES_FOLDER/common/droidspaces"
+# The newer task_struct layout is shared across SoCs. Older trees use
+# different Android KABI reserve slots depending on the vendor branch.
+case "$KERNEL_VER:$OP_BRANCH" in
+  6.12:*|6.18:*)
+    patch -p1 --forward < "$patch_dir/fix_sysvipc_kabi_6.12_and_above.patch"
     ;;
-  wild/sm8550|wild/sm7550)
-    patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/droidspaces/fix_sysvipc_kabi_1_2_3.patch"
+  *:wild/sm8550|*:wild/sm7550)
+    patch -p1 --forward < "$patch_dir/fix_sysvipc_kabi_1_2_3.patch"
     ;;
-  wild/sm8450|wild/sm8475|wild/mt6895|wild/mt6983|wild/mt6789)
-    if [ "$ANDROID_VER" = "android12" ] && [ "$KERNEL_VER" = "5.10" ]; then
-      patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/droidspaces/fix_sysvipc_kabi_bypass_a16-6.12_below.patch"
-      patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/droidspaces/fix_abi_padding_for_posix_mqueue.patch"
+  *:wild/sm8450|*:wild/sm8475|*:wild/mt6895|*:wild/mt6983|*:wild/mt6789|*:wild/mt6835)
+    if [[ "$ANDROID_VER" == android12 && "$KERNEL_VER" == 5.10 ]]; then
+      patch -p1 --forward < "$patch_dir/fix_sysvipc_kabi_bypass_a16-6.12_below.patch"
+      patch -p1 --forward < "$patch_dir/fix_abi_padding_for_posix_mqueue.patch"
     else
-      patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/droidspaces/fix_sysvipc_kabi_6_7_8.patch"
+      patch -p1 --forward < "$patch_dir/fix_sysvipc_kabi_6_7_8.patch"
     fi
     ;;
   *)
-    patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/droidspaces/fix_sysvipc_kabi_6_7_8.patch"
+    patch -p1 --forward < "$patch_dir/fix_sysvipc_kabi_6_7_8.patch"
     ;;
 esac
 
 echo "Keeping stock anon dev numbering"
-patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/droidspaces/fix_anon_dev_order_$KERNEL_VER.patch"
+patch -p1 --forward < "$patch_dir/fix_anon_dev_order_$KERNEL_VER.patch"
 # Only what Droidspaces adds moves: a filesystem stock already has keeps its number
 defcfg="$COMMON_KERNEL_FOLDER/arch/arm64/configs/gki_defconfig"
 if grep -qx 'CONFIG_POSIX_MQUEUE=y' "$defcfg"; then
@@ -36,7 +39,7 @@ if grep -qx 'CONFIG_DEVTMPFS=y' "$defcfg"; then
 fi
 
 echo "Patch to fix kernel panic caused by oplus_bsp_midas"
-patch -p1 --forward < "$KERNEL_PATCHES_FOLDER/common/droidspaces/0001-Return-ghost-task-if-task-is-null-and-is-requested-b.patch"
+patch -p1 --forward < "$patch_dir/0001-Return-ghost-task-if-task-is-null-and-is-requested-b.patch"
 
 bash "$GITHUB_WORKSPACE/scripts/build/configure_kernel.sh" droidspaces
 
